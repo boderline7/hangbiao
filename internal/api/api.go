@@ -211,7 +211,7 @@ func (s *Server) handleAddSub(w http.ResponseWriter, r *http.Request) {
 	beforeNames := s.st.Get().NodeNames()
 	if err := s.st.Update(func(st *model.State) error {
 		st.Subs = append(st.Subs, item)
-		st.AttachNodes(beforeNames)
+		st.SyncMembers(beforeNames)
 		return nil
 	}); err != nil {
 		fail(w, 500, err.Error())
@@ -222,23 +222,69 @@ func (s *Server) handleAddSub(w http.ResponseWriter, r *http.Request) {
 
 // ---------- 订阅刷新 ----------
 
-// AutoRefresh 按设置里的「订阅更新间隔」定时刷新全部订阅；间隔为 0 时按 24 小时。
+// 自动刷新的两个节拍：启动后稍等一会儿先巡检一次，之后每 5 分钟核对是否到期。
+// 不能用「睡满间隔再刷」的写法——容器或机器重启会把计时清零，进程活不满一个
+// 间隔就永远等不到那次刷新，看起来就像自动更新从来没生效过。
+const (
+	autoRefreshStartDelay = 30 * time.Second
+	autoRefreshTick       = 5 * time.Minute
+)
+
+// AutoRefresh 按设置里的「订阅更新间隔」自动刷新订阅；间隔为 0 时按 24 小时。
+// 到期与否看每个订阅自己的 updatedAt，所以重启既不会重复拉取，也不会漏掉一次刷新。
 func (s *Server) AutoRefresh() {
-	for {
-		hours := s.st.Get().Settings.UpdateInterval
-		if hours <= 0 {
-			hours = 24
-		}
-		time.Sleep(time.Duration(hours) * time.Hour)
-		total, failed := s.refreshAllSubs()
-		if total > 0 {
+	timer := time.NewTimer(autoRefreshStartDelay)
+	defer timer.Stop()
+	<-timer.C
+	if total, failed := s.refreshDueSubs(); total > 0 {
+		log.Printf("启动巡检：刷新到期订阅 %d 个，失败 %d 个", total, failed)
+	}
+	ticker := time.NewTicker(autoRefreshTick)
+	defer ticker.Stop()
+	for range ticker.C {
+		if total, failed := s.refreshDueSubs(); total > 0 {
 			log.Printf("自动刷新订阅：%d 个，失败 %d 个", total, failed)
 		}
 	}
 }
 
-// refreshAllSubs 逐个拉取带 URL 的订阅，最后一次性写回状态。
+// refreshDueSubs 只刷新已经超过更新间隔（或从未成功更新过）的订阅。
+func (s *Server) refreshDueSubs() (int, int) {
+	due := dueSubIDs(s.st.Get(), time.Now())
+	if len(due) == 0 {
+		return 0, 0
+	}
+	return s.refreshSubs(func(sb model.Subscription) bool { return due[sb.ID] })
+}
+
+// dueSubIDs 挑出到期需要刷新的订阅：updatedAt 早于「现在 - 更新间隔」的，
+// 以及 updatedAt 解析不出来（从未成功更新过）的。没有 URL 的订阅不参与自动刷新。
+func dueSubIDs(st *model.State, now time.Time) map[string]bool {
+	hours := st.Settings.UpdateInterval
+	if hours <= 0 {
+		hours = 24
+	}
+	deadline := now.Add(-time.Duration(hours) * time.Hour)
+	due := make(map[string]bool, len(st.Subs))
+	for _, sb := range st.Subs {
+		if sb.URL == "" {
+			continue
+		}
+		at, err := time.ParseInLocation("2006-01-02 15:04:05", sb.UpdatedAt, time.Local)
+		if err != nil || at.Before(deadline) {
+			due[sb.ID] = true
+		}
+	}
+	return due
+}
+
+// refreshAllSubs 刷新全部带 URL 的订阅。
 func (s *Server) refreshAllSubs() (int, int) {
+	return s.refreshSubs(func(model.Subscription) bool { return true })
+}
+
+// refreshSubs 逐个拉取符合条件的订阅，最后一次性写回状态，并让策略组成员跟随节点变化。
+func (s *Server) refreshSubs(pick func(model.Subscription) bool) (int, int) {
 	type fetched struct {
 		id                         string
 		nodes                      []model.Proxy
@@ -248,11 +294,14 @@ func (s *Server) refreshAllSubs() (int, int) {
 	cur := s.st.Get()
 	items := make([]fetched, 0, len(cur.Subs))
 	for _, sb := range cur.Subs {
-		if sb.URL == "" {
+		if sb.URL == "" || !pick(sb) {
 			continue
 		}
 		nodes, format, traffic, trafficText, err := loadSub(sb.URL, "")
 		items = append(items, fetched{sb.ID, nodes, format, traffic, trafficText, err})
+	}
+	if len(items) == 0 {
+		return 0, 0
 	}
 	failed := 0
 	for _, it := range items {
@@ -280,7 +329,7 @@ func (s *Server) refreshAllSubs() (int, int) {
 				st.Subs[i].Error = ""
 			}
 		}
-		st.AttachNodes(beforeNames)
+		st.SyncMembers(beforeNames)
 		return nil
 	})
 	return len(items), failed
@@ -385,7 +434,7 @@ func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest st
 					st.Subs[i].UpdatedAt = store.Now()
 				}
 			}
-			st.AttachNodes(beforeNames)
+			st.SyncMembers(beforeNames)
 			return nil
 		})
 		if err != nil {

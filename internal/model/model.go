@@ -185,27 +185,28 @@ func (s *State) Nodes() []Proxy {
 	return out
 }
 
-// AttachNodes 把新增节点追加到「原本收全了所有节点」的策略组末尾，before 为变更前的节点名单。
-// 手动添加的单节点、订阅刷新出来的节点因此不用重新载入方案就会出现在节点选择组里；
-// 只收部分节点的组（比如按地区过滤的组）不会被塞进新节点。
-func (s *State) AttachNodes(before []string) {
-	if len(before) == 0 {
-		return
+// SyncMembers 在节点集合变化之后把策略组成员同步到最新节点：
+// 已经消失的节点从成员里摘掉，新出现的节点补进「原本收全了所有节点」的组，
+// 以及带正则筛选的组（新节点同样要过一遍该组的包含/不包含规则）。
+// before 是变化前的节点名单（筛选之后的最终名单）。
+// 手动添加节点、订阅刷新（自动或手动）都走这里，所以不用重新载入方案，
+// 分组就会跟着节点数量一起变。只收部分节点的组（按地区、按关键词筛选的组）
+// 不会被塞进不相关的节点。
+func (s *State) SyncMembers(before []string) {
+	after := s.NodeNames()
+	afterSet := make(map[string]bool, len(after))
+	for _, n := range after {
+		afterSet[n] = true
 	}
 	beforeSet := make(map[string]bool, len(before))
 	for _, n := range before {
 		beforeSet[n] = true
 	}
-	cur := s.NodeNames()
-	added := make([]string, 0, len(cur))
-	for _, n := range cur {
-		if !beforeSet[n] {
-			added = append(added, n)
-		}
+	groupSet := make(map[string]bool, len(s.Groups))
+	for _, g := range s.Groups {
+		groupSet[g.Name] = true
 	}
-	if len(added) == 0 {
-		return
-	}
+
 	for i := range s.Groups {
 		g := &s.Groups[i]
 		switch g.Type {
@@ -213,26 +214,78 @@ func (s *State) AttachNodes(before []string) {
 		default:
 			continue
 		}
-		seen := make(map[string]bool, len(g.Members)+len(added))
+
+		// 是否「收全了所有节点」必须在摘除成员之前判断：节点改名或下线后，
+		// 成员里会残留旧名字，先prune再判断就永远判定为「只收部分节点」，
+		// 新节点再也进不来——这正是「节点数变了、组里没变」的原因。
+		hasNodesSentinel := false
 		for _, m := range g.Members {
-			seen[m] = true
-		}
-		ok := true
-		for _, n := range before {
-			if !seen[n] {
-				ok = false
+			if m == "$nodes" {
+				hasNodesSentinel = true
 				break
 			}
 		}
-		if !ok {
+		hadAll := len(before) > 0
+		if hadAll {
+			memberSet := make(map[string]bool, len(g.Members))
+			for _, m := range g.Members {
+				memberSet[m] = true
+			}
+			for _, n := range before {
+				if !memberSet[n] {
+					hadAll = false
+					break
+				}
+			}
+		}
+
+		// 摘掉已经不存在的节点；特殊目标（$nodes/$groups/$regions/DIRECT/REJECT）
+		// 与其他策略组名保留。这里允许成员暂时清空，等新节点补进来后再兜底。
+		if len(g.Members) > 0 {
+			kept := make([]string, 0, len(g.Members))
+			for _, m := range g.Members {
+				switch {
+				case m == "$nodes", m == "$groups", m == "$regions", m == "DIRECT", m == "REJECT":
+					kept = append(kept, m)
+				case afterSet[m] || groupSet[m]:
+					kept = append(kept, m)
+				}
+			}
+			g.Members = kept
+		}
+
+		// $nodes 是导出时动态展开的，不需要写死成员。
+		if hasNodesSentinel {
+			if len(g.Members) == 0 {
+				g.Members = []string{"$nodes"}
+			}
 			continue
 		}
-		for _, n := range added {
-			if seen[n] {
+		// 既没收全节点、也没有筛选规则的组是「手工挑选」的，不该被自动改写。
+		if !hadAll && g.FilterInclude == "" && g.FilterExclude == "" {
+			if len(g.Members) == 0 {
+				g.Members = []string{"DIRECT"}
+			}
+			continue
+		}
+
+		seen := make(map[string]bool, len(g.Members)+len(after))
+		for _, m := range g.Members {
+			seen[m] = true
+		}
+		for _, n := range after {
+			if seen[n] || beforeSet[n] {
+				continue
+			}
+			if !g.AllowsNode(n) {
 				continue
 			}
 			seen[n] = true
 			g.Members = append(g.Members, n)
+		}
+		// 机场整批换名字时旧成员会全部被摘掉，补完新节点仍为空就兜底 DIRECT，别留空组。
+		if len(g.Members) == 0 {
+			g.Members = []string{"DIRECT"}
 		}
 	}
 }
@@ -404,8 +457,9 @@ func (s *State) rulesByGroupOrder() []Rule {
 	return append(out, orphan...)
 }
 
-// DefaultFilterExclude 是默认排除的机场信息类节点名（客服 / 流量 / 到期 / 机场 / 剩余）。
-const DefaultFilterExclude = `客服|流量|到期|机场|剩余`
+// DefaultFilterExclude 是默认排除的机场信息类节点名
+// （客服 / 流量 / 到期 / 机场 / 剩余 / 建议 / 重启 / 网络 / 支持）。
+const DefaultFilterExclude = `客服|流量|到期|机场|剩余|建议|重启|网络|支持`
 
 // FinalTarget 返回 MATCH 的落点：始终是最后一个策略组，不再单独维护一个设置项。
 func (s *State) FinalTarget() string {

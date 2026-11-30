@@ -1,6 +1,11 @@
 package api
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"towerdocker/internal/model"
+)
 
 func TestLoadSubAcceptsPlainLinkInURLField(t *testing.T) {
 	link := "hysteria2://test-pw@hy2.example.com:8443/?sni=addons.mozilla.org&insecure=1#Hysteria2-测试"
@@ -52,5 +57,39 @@ func TestIsHTTPURL(t *testing.T) {
 		if got := isHTTPURL(in); got != want {
 			t.Errorf("isHTTPURL(%q)=%v，期望 %v", in, got, want)
 		}
+	}
+}
+
+func TestDueSubIDs(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.Local)
+	st := &model.State{
+		Settings: model.Settings{UpdateInterval: 24},
+		Subs: []model.Subscription{
+			{ID: "fresh", URL: "https://a/sub", UpdatedAt: now.Add(-1 * time.Hour).Format("2006-01-02 15:04:05")},
+			{ID: "stale", URL: "https://b/sub", UpdatedAt: now.Add(-25 * time.Hour).Format("2006-01-02 15:04:05")},
+			{ID: "never", URL: "https://c/sub", UpdatedAt: ""},
+			{ID: "manual", URL: "", UpdatedAt: ""},
+		},
+	}
+	due := dueSubIDs(st, now)
+	if due["fresh"] {
+		t.Errorf("1 小时前更新过的订阅不该被判为到期")
+	}
+	if !due["stale"] || !due["never"] {
+		t.Errorf("超过 24 小时与从未更新过的订阅都要判为到期，实际 %v", due)
+	}
+	if due["manual"] {
+		t.Errorf("没有 URL 的订阅不参与自动刷新")
+	}
+
+	// 间隔为 0 时按 24 小时兜底
+	st.Settings.UpdateInterval = 0
+	if !dueSubIDs(st, now)["stale"] {
+		t.Errorf("更新间隔为 0 时应回退到 24 小时")
+	}
+	// 间隔改成 48 小时后，25 小时前的订阅不再到期
+	st.Settings.UpdateInterval = 48
+	if dueSubIDs(st, now)["stale"] {
+		t.Errorf("更新间隔为 48 小时时，25 小时前的订阅不该到期")
 	}
 }

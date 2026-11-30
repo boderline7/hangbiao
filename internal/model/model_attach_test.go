@@ -5,21 +5,21 @@ import (
 	"testing"
 )
 
-func TestAttachNodes(t *testing.T) {
+func TestSyncMembersAppends(t *testing.T) {
 	st := &State{
 		Subs: []Subscription{{Nodes: []Proxy{{"name": "旧节点A"}, {"name": "旧节点B"}}}},
 		Groups: []Group{
-			{Name: "节点选择", Type: "select", Members: []string{"自动选择", "DIRECT", "旧节点A", "旧节点B"}},
+			{Name: "节点选择", Type: "select", Members: []string{"自动", "DIRECT", "旧节点A", "旧节点B"}},
 			{Name: "自动", Type: "url-test", Members: []string{"旧节点A", "旧节点B"}},
 			{Name: "香港", Type: "select", Members: []string{"旧节点A"}},
 		},
 	}
 	before := st.NodeNames()
 	st.Subs = append(st.Subs, Subscription{Nodes: []Proxy{{"name": "新节点C"}}})
-	st.AttachNodes(before)
+	st.SyncMembers(before)
 
 	want := map[string][]string{
-		"节点选择": {"自动选择", "DIRECT", "旧节点A", "旧节点B", "新节点C"},
+		"节点选择": {"自动", "DIRECT", "旧节点A", "旧节点B", "新节点C"},
 		"自动":   {"旧节点A", "旧节点B", "新节点C"},
 		"香港":   {"旧节点A"},
 	}
@@ -30,15 +30,75 @@ func TestAttachNodes(t *testing.T) {
 	}
 }
 
-func TestAttachNodesNoChange(t *testing.T) {
+func TestSyncMembersNoChange(t *testing.T) {
 	st := &State{
 		Subs:   []Subscription{{Nodes: []Proxy{{"name": "节点A"}}}},
 		Groups: []Group{{Name: "节点选择", Type: "select", Members: []string{"DIRECT", "节点A"}}},
 	}
 	before := st.NodeNames()
-	st.AttachNodes(before)
+	st.SyncMembers(before)
 	if got := st.Groups[0].Members; !reflect.DeepEqual(got, []string{"DIRECT", "节点A"}) {
 		t.Errorf("没有新节点时不该改成员，实际 %v", got)
+	}
+}
+
+// 机场换名字是最常见的「节点数变了、组里没变」场景：
+// 旧节点全部消失、新节点全是陌生名字，成员要跟着整体换掉。
+func TestSyncMembersRenamed(t *testing.T) {
+	st := &State{
+		Subs: []Subscription{{Nodes: []Proxy{{"name": "旧节点A"}, {"name": "旧节点B"}}}},
+		Groups: []Group{
+			{Name: "节点选择", Type: "select", Members: []string{"自动选择", "旧节点A", "旧节点B"}},
+			{Name: "自动选择", Type: "url-test", Members: []string{"旧节点A", "旧节点B"}},
+		},
+	}
+	before := st.NodeNames()
+	st.Subs = []Subscription{{Nodes: []Proxy{{"name": "新节点X"}, {"name": "新节点Y"}}}}
+	st.SyncMembers(before)
+
+	want := map[string][]string{
+		"节点选择": {"自动选择", "新节点X", "新节点Y"},
+		"自动选择": {"新节点X", "新节点Y"},
+	}
+	for _, g := range st.Groups {
+		if !reflect.DeepEqual(g.Members, want[g.Name]) {
+			t.Errorf("「%s」成员 = %v，期望 %v", g.Name, g.Members, want[g.Name])
+		}
+	}
+}
+
+// 带筛选的组：新节点要重新过一遍包含/不包含规则，不该被无条件塞进去。
+func TestSyncMembersRespectFilter(t *testing.T) {
+	st := &State{
+		Subs: []Subscription{{Nodes: []Proxy{{"name": "美国01"}}}},
+		Groups: []Group{
+			{Name: "自动选择", Type: "url-test", Members: []string{"美国01"}, FilterExclude: "香港"},
+			{Name: "国外媒体", Type: "select", Members: []string{"美国01"}},
+		},
+	}
+	before := st.NodeNames()
+	st.Subs = []Subscription{{Nodes: []Proxy{{"name": "美国01"}, {"name": "香港01"}, {"name": "日本01"}}}}
+	st.SyncMembers(before)
+
+	if got := st.Groups[0].Members; !reflect.DeepEqual(got, []string{"美国01", "日本01"}) {
+		t.Errorf("带排除规则的组 = %v，期望排除香港01 后为 [美国01 日本01]", got)
+	}
+	if got := st.Groups[1].Members; !reflect.DeepEqual(got, []string{"美国01", "香港01", "日本01"}) {
+		t.Errorf("收全节点的组 = %v，期望补上全部新节点", got)
+	}
+}
+
+// $nodes 是导出时动态展开的占位符，不需要写死成员。
+func TestSyncMembersSkipsNodesSentinel(t *testing.T) {
+	st := &State{
+		Subs:   []Subscription{{Nodes: []Proxy{{"name": "节点A"}}}},
+		Groups: []Group{{Name: "自动选择", Type: "url-test", Members: []string{"$nodes"}}},
+	}
+	before := st.NodeNames()
+	st.Subs = []Subscription{{Nodes: []Proxy{{"name": "节点A"}, {"name": "节点B"}}}}
+	st.SyncMembers(before)
+	if got := st.Groups[0].Members; !reflect.DeepEqual(got, []string{"$nodes"}) {
+		t.Errorf("$nodes 组不该被展开成具体成员，实际 %v", got)
 	}
 }
 
