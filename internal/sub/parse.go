@@ -156,6 +156,21 @@ func splitHostPort(hp string) (string, int) {
 	return host, p
 }
 
+// normalizeSNI 剥掉 SNI 里的 http(s):// 前缀，只留主机名。部分分享链接生成器
+// （ArgoSBX 等）会把 REALITY 目标写成 sni=http://example.com：mihomo 对 XHTTP
+// 会拼出 https://http:%2F%2F... 这样的坏地址，TLS 握手也会把协议头发出去。
+// 只处理完整 http(s) URL；别的值原样保留（比如 weird 的自定义 servername）。
+func normalizeSNI(v string) string {
+	v = strings.TrimSpace(v)
+	lowered := strings.ToLower(v)
+	if strings.HasPrefix(lowered, "http://") || strings.HasPrefix(lowered, "https://") {
+		if u, err := url.Parse(v); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return v
+}
+
 func b64decode(s string) (string, bool) {
 	s = strings.TrimRight(s, "=")
 	for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding, base64.StdEncoding, base64.URLEncoding} {
@@ -204,9 +219,9 @@ func parseVmess(raw string) model.Proxy {
 	if v.TLS == "tls" {
 		p["tls"] = true
 		if v.SNI != "" {
-			p["servername"] = v.SNI
+			p["servername"] = normalizeSNI(v.SNI)
 		} else if v.Host != "" {
-			p["servername"] = v.Host
+			p["servername"] = normalizeSNI(v.Host)
 		}
 	}
 	switch v.Net {
@@ -284,6 +299,11 @@ func parseTrojan(raw string) model.Proxy {
 	if err != nil || u.Hostname() == "" {
 		return nil
 	}
+	// Trojan 协议要求 TLS，mihomo 也不支持明文 trojan。security=none 是 h2c
+	// 或前面有 TLS 终结的服务端，按 TLS 导入后看起来正常但永远连不上，直接拒绝。
+	if strings.EqualFold(u.Query().Get("security"), "none") {
+		return nil
+	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
 		port = 443
@@ -298,7 +318,7 @@ func parseTrojan(raw string) model.Proxy {
 	}
 	q := u.Query()
 	if sni := q.Get("sni"); sni != "" {
-		p["sni"] = sni
+		p["sni"] = normalizeSNI(sni)
 	}
 	if q.Get("allowInsecure") == "1" {
 		p["skip-cert-verify"] = true
@@ -328,16 +348,29 @@ func parseVless(raw string) model.Proxy {
 	if flow := q.Get("flow"); flow != "" {
 		p["flow"] = flow
 	}
+	enc := q.Get("encryption")
+	if enc != "" {
+		// VLESS Encryption（mlkem768x25519plus.…），mihomo 顶层 encryption 字段。
+		p["encryption"] = enc
+	}
 	if q.Get("security") == "tls" || q.Get("security") == "reality" {
 		p["tls"] = true
 		if sni := q.Get("sni"); sni != "" {
-			p["servername"] = sni
+			p["servername"] = normalizeSNI(sni)
 		}
 		if q.Get("security") == "reality" {
-			p["reality-opts"] = map[string]any{
+			reality := map[string]any{
 				"public-key": q.Get("pbk"),
 				"short-id":   q.Get("sid"),
 			}
+			// 新版 Xray 服务端要求 X25519MLKEM768 key share，mihomo 默认不发，
+			// 握手会报 REALITY authentication failed。链接里带了该参数、或用了
+			// mlkem768x25519plus 加密（服务端必须支持），就显式打开。
+			if truthy(q.Get("support-x25519mlkem768")) ||
+				strings.HasPrefix(strings.ToLower(enc), "mlkem768x25519plus.") {
+				reality["support-x25519mlkem768"] = true
+			}
+			p["reality-opts"] = reality
 			p["client-fingerprint"] = orDefault(q.Get("fp"), "chrome")
 		}
 	}
@@ -363,7 +396,7 @@ func parseHy2(raw string) model.Proxy {
 		"password": u.User.Username(),
 	}
 	if sni := orDefault(q.Get("sni"), q.Get("peer")); sni != "" {
-		p["sni"] = sni
+		p["sni"] = normalizeSNI(sni)
 	}
 	if truthy(q.Get("insecure")) || truthy(q.Get("allowInsecure")) {
 		p["skip-cert-verify"] = true
@@ -417,7 +450,7 @@ func parseHysteria1(raw string) model.Proxy {
 		p["auth-str"] = auth
 	}
 	if peer := orDefault(q.Get("peer"), q.Get("sni")); peer != "" {
-		p["sni"] = peer
+		p["sni"] = normalizeSNI(peer)
 	}
 	if truthy(q.Get("insecure")) || truthy(q.Get("allowInsecure")) {
 		p["skip-cert-verify"] = true
@@ -468,7 +501,7 @@ func parseTuic(raw string) model.Proxy {
 		p["reduce-rtt"] = true
 	}
 	if sni := q.Get("sni"); sni != "" {
-		p["sni"] = sni
+		p["sni"] = normalizeSNI(sni)
 	}
 	if truthy(q.Get("allow_insecure")) || truthy(q.Get("insecure")) {
 		p["skip-cert-verify"] = true
@@ -497,7 +530,7 @@ func parseAnyTLS(raw string) model.Proxy {
 		p["password"] = u.User.Username()
 	}
 	if sni := q.Get("sni"); sni != "" {
-		p["sni"] = sni
+		p["sni"] = normalizeSNI(sni)
 	}
 	if truthy(q.Get("insecure")) || truthy(q.Get("allowInsecure")) {
 		p["skip-cert-verify"] = true

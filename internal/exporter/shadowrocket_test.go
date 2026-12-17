@@ -2,6 +2,7 @@ package exporter
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -105,5 +106,37 @@ func TestShadowrocketFilename(t *testing.T) {
 		if res.Filename != "航标-shadowrocket.yaml" {
 			t.Errorf("Build(%q) 文件名=%q", format, res.Filename)
 		}
+	}
+}
+
+// support-x25519mlkem768 是 mihomo reality-opts 的扩展键，小火箭导出不带；
+// Clash(mihomo) 导出保留。
+func TestShadowrocketDropsRealityMLKEM(t *testing.T) {
+	st := shadowrocketTestState(t, model.Settings{})
+	st.Subs[0].Nodes = []model.Proxy{{
+		"name": "reality 节点", "type": "vless", "server": "5.6.7.8", "port": 443,
+		"uuid": "uuid", "tls": true, "servername": "s.example.com",
+		"reality-opts":       map[string]any{"public-key": "pbk", "short-id": "ab", "support-x25519mlkem768": true},
+		"client-fingerprint": "chrome",
+	}}
+	st.Normalize()
+
+	clash, err := Clash(st)
+	if err != nil {
+		t.Fatalf("Clash 失败：%v", err)
+	}
+	if !strings.Contains(string(clash.Body), "support-x25519mlkem768") {
+		t.Error("Clash 导出应保留 support-x25519mlkem768")
+	}
+
+	sr, err := Shadowrocket(st)
+	if err != nil {
+		t.Fatalf("Shadowrocket 失败：%v", err)
+	}
+	if strings.Contains(string(sr.Body), "support-x25519mlkem768") {
+		t.Error("小火箭导出不应包含 support-x25519mlkem768")
+	}
+	if !strings.Contains(string(sr.Body), "public-key: pbk") {
+		t.Error("小火箭导出应保留 reality-opts 其余键")
 	}
 }

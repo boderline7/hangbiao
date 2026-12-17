@@ -132,3 +132,91 @@ func TestParseUnknown(t *testing.T) {
 		t.Fatalf("应返回 ErrUnknownFormat，实际 %v", err)
 	}
 }
+
+// 分享链接生成器会把 REALITY 目标写成 sni=http://example.com，剥掉协议头。
+func TestParseNormalizesSNI(t *testing.T) {
+	body := strings.Join([]string{
+		"vless://uuid@vl.example.com:443?security=reality&sni=http://vl.example.com&pbk=pub&sid=ab&type=tcp#vl-sni",
+		"trojan://pw@tj.example.com:443?sni=HTTPS://tj.example.com/#tj-sni",
+		"vmess://" + base64.StdEncoding.EncodeToString([]byte(`{"v":"2","ps":"vm-sni","add":"vm.example.com","port":"443","id":"11111111-2222-3333-4444-555555555555","aid":"0","net":"tcp","tls":"tls","sni":"http://vm.example.com"}`)),
+		"hysteria2://pw@hy2.example.com:8443?sni=https://hy2.example.com#hy2-sni",
+		"tuic://uuid:pw@tuic.example.com:443?sni=http://tuic.example.com#tuic-sni",
+		"anytls://pw@any.example.com:8443?sni=https://any.example.com#any-sni",
+		"hysteria://hy1.example.com:36712?auth=pw&peer=https://hy1.example.com#hy1-sni",
+	}, "\n")
+	nodes, _, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	for _, want := range []string{"vl-sni", "tj-sni", "vm-sni", "hy2-sni", "tuic-sni", "any-sni", "hy1-sni"} {
+		n := byName(nodes, want)
+		if n == nil {
+			t.Fatalf("缺少节点 %q", want)
+		}
+		sni := n.String("sni")
+		if sni == "" {
+			sni = n.String("servername")
+		}
+		host, _, _ := strings.Cut(want, "-")
+		if sni != host+".example.com" {
+			t.Errorf("%s 的 SNI 应为 %s.example.com，实际 %q", want, host, sni)
+		}
+	}
+}
+
+// 新版 Xray 服务端要求 X25519MLKEM768 key share：链接带参数或用 mlkem 加密时
+// 写入 reality-opts.support-x25519mlkem768；encryption 原样透传。
+func TestParseVlessMLKEM(t *testing.T) {
+	withParam := byName(mustParse(t,
+		"vless://uuid@vl.example.com:443?security=reality&sni=s.example.com&pbk=pub&sid=ab&support-x25519mlkem768=1&type=tcp#vl-param"), "vl-param")
+	ro, ok := withParam["reality-opts"].(map[string]any)
+	if !ok || ro["support-x25519mlkem768"] != true {
+		t.Errorf("support-x25519mlkem768=1 应写入 reality-opts：%v", withParam)
+	}
+
+	withEnc := byName(mustParse(t,
+		"vless://uuid@vl.example.com:443?security=reality&sni=s.example.com&pbk=pub&sid=ab&encryption=mlkem768x25519plus.native.0rtt.K1.K2&type=tcp#vl-enc"), "vl-enc")
+	ro2, ok := withEnc["reality-opts"].(map[string]any)
+	if !ok || ro2["support-x25519mlkem768"] != true {
+		t.Errorf("mlkem768x25519plus 加密应自动打开 support-x25519mlkem768：%v", withEnc)
+	}
+	if withEnc.String("encryption") != "mlkem768x25519plus.native.0rtt.K1.K2" {
+		t.Errorf("encryption 未透传：%v", withEnc)
+	}
+
+	plain := byName(mustParse(t,
+		"vless://uuid@vl.example.com:443?security=reality&sni=s.example.com&pbk=pub&sid=ab&type=tcp#vl-plain"), "vl-plain")
+	ro3, _ := plain["reality-opts"].(map[string]any)
+	if ro3["support-x25519mlkem768"] == true {
+		t.Errorf("普通 REALITY 链接不应带 support-x25519mlkem768：%v", plain)
+	}
+}
+
+// 明文 trojan（security=none）导入后永远连不上，直接拒绝。
+func TestParseRejectsPlaintextTrojan(t *testing.T) {
+	base := "trojan://pw@tj.example.com:24132?type=grpc&serviceName=svc"
+	nodes := mustParse(t, strings.Join([]string{
+		base + "&security=none#明文",
+		base + "&security=NONE#大写",
+		base + "#默认TLS",
+		base + "&security=tls#显式TLS",
+	}, "\n"))
+	if len(nodes) != 2 {
+		t.Fatalf("明文 trojan 应被拒绝，只留 2 个 TLS 节点，实际 %d", len(nodes))
+	}
+	for _, n := range nodes {
+		name := n.Name()
+		if name != "默认TLS" && name != "显式TLS" {
+			t.Errorf("留下的应是 TLS 节点，实际 %q", name)
+		}
+	}
+}
+
+func mustParse(t *testing.T, body string) []model.Proxy {
+	t.Helper()
+	nodes, _, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatalf("解析失败：%v", err)
+	}
+	return nodes
+}

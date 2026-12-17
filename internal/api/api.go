@@ -287,6 +287,7 @@ func (s *Server) refreshAllSubs() (int, int) {
 func (s *Server) refreshSubs(pick func(model.Subscription) bool) (int, int) {
 	type fetched struct {
 		id                         string
+		name                       string
 		nodes                      []model.Proxy
 		format, traffic, trafficTx string
 		err                        error
@@ -298,7 +299,10 @@ func (s *Server) refreshSubs(pick func(model.Subscription) bool) (int, int) {
 			continue
 		}
 		nodes, format, traffic, trafficText, err := loadSub(sb.URL, "")
-		items = append(items, fetched{sb.ID, nodes, format, traffic, trafficText, err})
+		if err != nil {
+			log.Printf("订阅刷新失败：%s（%s）：%v", sb.Name, sb.URL, err)
+		}
+		items = append(items, fetched{sb.ID, sb.Name, nodes, format, traffic, trafficText, err})
 	}
 	if len(items) == 0 {
 		return 0, 0

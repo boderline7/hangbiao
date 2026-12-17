@@ -281,6 +281,27 @@ func Clash(st *model.State) (Result, error) {
 	return clashYAML(st, targetClash)
 }
 
+// dropMihomoOnlyProxyKeys 裁掉节点里 mihomo 专属、小火箭不认的键。
+// support-x25519mlkem768 是 mihomo reality-opts 的扩展项（新版 Xray 服务端的
+// ML-KEM key share），只写进 mihomo 系配置。
+func dropMihomoOnlyProxyKeys(p model.Proxy) model.Proxy {
+	ro, ok := p["reality-opts"].(map[string]any)
+	if !ok || len(ro) == 0 {
+		return p
+	}
+	q := make(model.Proxy, len(p))
+	for k, v := range p {
+		q[k] = v
+	}
+	r2 := make(map[string]any, len(ro))
+	for k, v := range ro {
+		r2[k] = v
+	}
+	delete(r2, "support-x25519mlkem768")
+	q["reality-opts"] = r2
+	return q
+}
+
 // Shadowrocket 复用 Clash 渲染，去掉 mihomo 专属键。
 func Shadowrocket(st *model.State) (Result, error) {
 	return clashYAML(st, targetShadowrocket)
@@ -338,6 +359,9 @@ func clashYAML(st *model.State, target clashTarget) (Result, error) {
 
 	pseq := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 	for _, p := range st.Nodes() {
+		if !mihomo {
+			p = dropMihomoOnlyProxyKeys(p)
+		}
 		n, err := proxyNode(p)
 		if err != nil {
 			return Result{}, err
