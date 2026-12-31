@@ -65,8 +65,12 @@ func (s *Store) Update(fn func(*model.State) error) error {
 	if err := fn(next); err != nil {
 		return err
 	}
-	// 每次写回都清一遍悬空引用，保证节点、分组、成员三者总是联动。
+	// 每次写回都清一遍悬空引用：先删掉指向已删除策略组的规则，
+	// 再清掉分组成员里已消失的节点与策略组引用，保证节点、分组、成员总是联动。
+	next.PruneRuleTargets()
 	next.PruneMembers()
+	// 带序号方案的规则顺序（含界面手动调整）以 Rules 切片顺序为准。
+	next.NormalizeRuleSeq()
 	next.Normalize()
 	s.state = next
 	return s.flush()

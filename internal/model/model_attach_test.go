@@ -128,3 +128,48 @@ func TestPruneMembers(t *testing.T) {
 		t.Errorf("节点全删后应兜底 DIRECT，实际 %v", got)
 	}
 }
+
+// 界面允许把 PASS / REJECT-DROP 等内置策略加进组，它们不是节点也不是自定义组，
+// 但清理悬空引用与同步新节点时必须原样保留，不能让保存后成员凭空消失。
+func TestBuiltinTargetsSurviveMemberSync(t *testing.T) {
+	builtins := []string{"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"}
+	st := &State{
+		Subs: []Subscription{{Nodes: []Proxy{{"name": "节点A"}}}},
+		Groups: []Group{{
+			Name:    "出口",
+			Type:    "select",
+			Members: append([]string{"节点A"}, builtins...),
+		}},
+	}
+	before := st.NodeNames()
+	st.Subs[0].Nodes = append(st.Subs[0].Nodes, Proxy{"name": "节点B"})
+	st.SyncMembers(before)
+
+	want := append([]string{"节点A"}, builtins...)
+	want = append(want, "节点B")
+	if got := st.Groups[0].Members; !reflect.DeepEqual(got, want) {
+		t.Fatalf("SyncMembers 后成员 = %v，期望 %v", got, want)
+	}
+
+	st.PruneMembers()
+	if got := st.Groups[0].Members; !reflect.DeepEqual(got, want) {
+		t.Fatalf("PruneMembers 后成员 = %v，期望 %v", got, want)
+	}
+}
+
+// 组里只有内置策略时，清理不能把整个组改写成只剩 DIRECT。
+func TestPruneMembersKeepsOnlyBuiltinTargets(t *testing.T) {
+	st := &State{
+		Groups: []Group{
+			{Name: "拦截", Type: "select", Members: []string{"REJECT-DROP", "REJECT"}},
+			{Name: "兜底", Type: "select", Members: []string{"PASS", "GLOBAL"}},
+		},
+	}
+	st.PruneMembers()
+	if got := st.Groups[0].Members; !reflect.DeepEqual(got, []string{"REJECT-DROP", "REJECT"}) {
+		t.Errorf("拦截组成员 = %v", got)
+	}
+	if got := st.Groups[1].Members; !reflect.DeepEqual(got, []string{"PASS", "GLOBAL"}) {
+		t.Errorf("兜底组成员 = %v", got)
+	}
+}

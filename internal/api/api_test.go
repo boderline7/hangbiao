@@ -1,10 +1,14 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"towerdocker/internal/model"
+	"towerdocker/internal/store"
 )
 
 func TestLoadSubAcceptsPlainLinkInURLField(t *testing.T) {
@@ -91,5 +95,34 @@ func TestDueSubIDs(t *testing.T) {
 	st.Settings.UpdateInterval = 48
 	if dueSubIDs(st, now)["stale"] {
 		t.Errorf("更新间隔为 48 小时时，25 小时前的订阅不该到期")
+	}
+}
+
+// 粘贴原文导入的订阅没有可刷新的地址：手动刷新应直接给出明确提示，
+// 不能把订阅标成网络失败，也不能改写 updatedAt。
+func TestRefreshPastedSubscriptionRejected(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatalf("打开存储：%v", err)
+	}
+	if err := st.Update(func(s *model.State) error {
+		s.Subs = append(s.Subs, model.Subscription{
+			ID: "pasted", Name: "粘贴导入", Nodes: []model.Proxy{{"name": "节点A", "type": "ss"}},
+			UpdatedAt: "2026-01-01 00:00:00",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("写入订阅：%v", err)
+	}
+	srv := New(st, nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/subs/pasted/refresh", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("状态码 = %d，期望 400；响应：%s", rec.Code, rec.Body.String())
+	}
+	got := st.Get().Subs[0]
+	if got.Error != "" || got.UpdatedAt != "2026-01-01 00:00:00" {
+		t.Errorf("被拒绝的刷新不应改动订阅状态：error=%q updatedAt=%q", got.Error, got.UpdatedAt)
 	}
 }

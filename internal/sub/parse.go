@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -148,11 +149,18 @@ func decodeName(frag string) string {
 }
 
 func splitHostPort(hp string) (string, int) {
-	host, portStr, ok := strings.Cut(hp, ":")
-	if !ok {
-		return hp, 0
+	host, portStr, err := net.SplitHostPort(hp)
+	if err != nil {
+		var ok bool
+		host, portStr, ok = strings.Cut(hp, ":")
+		if !ok {
+			return hp, 0
+		}
 	}
 	p, _ := strconv.Atoi(portStr)
+	if p <= 0 || p > 65535 {
+		return host, 0
+	}
 	return host, p
 }
 
@@ -249,13 +257,25 @@ func parseSS(raw string) model.Proxy {
 		name = decodeName(body[i+1:])
 		body = body[:i]
 	}
+	plugin := ""
 	if i := strings.Index(body, "?"); i >= 0 {
+		plugin = rawQueryValue(body[i+1:], "plugin")
 		body = body[:i]
 	}
 	var method, password, hostport string
 	if at := strings.LastIndex(body, "@"); at >= 0 {
-		cred := body[:at]
+		credRaw := body[:at]
 		hostport = body[at+1:]
+		// SIP002 的 host:port 后面常带一个 "/"（插件参数紧随其后写成 /?plugin=…）。
+		// 路径不属于主机地址，先剥掉，否则端口解析失败整条节点会被丢掉。
+		if i := strings.IndexByte(hostport, '/'); i >= 0 {
+			hostport = hostport[:i]
+		}
+		// 密码里的 @、: 等可能做了百分号转义；先还原再判断是 Base64 还是明文。
+		cred := credRaw
+		if dec, err := url.PathUnescape(credRaw); err == nil {
+			cred = dec
+		}
 		if dec, ok := b64decode(cred); ok && strings.Contains(dec, ":") {
 			cred = dec
 		}
@@ -269,10 +289,13 @@ func parseSS(raw string) model.Proxy {
 		if !ok {
 			return nil
 		}
-		cred, hp, ok := strings.Cut(dec, "@")
-		if !ok {
+		// 旧式整段 Base64：method:password@host:port，密码里可能含冒号甚至 @，
+		// 因此按最后一个 @ 切分凭据与主机。
+		at := strings.LastIndex(dec, "@")
+		if at < 0 {
 			return nil
 		}
+		cred, hp := dec[:at], dec[at+1:]
 		m, p, ok := strings.Cut(cred, ":")
 		if !ok {
 			return nil
@@ -283,7 +306,7 @@ func parseSS(raw string) model.Proxy {
 	if host == "" || port == 0 {
 		return nil
 	}
-	return model.Proxy{
+	p := model.Proxy{
 		"name":     orDefault(name, host),
 		"type":     "ss",
 		"server":   host,
@@ -291,6 +314,79 @@ func parseSS(raw string) model.Proxy {
 		"cipher":   method,
 		"password": password,
 		"udp":      true,
+	}
+	applySSPlugin(p, plugin)
+	return p
+}
+
+// rawQueryValue 从原始查询串里取一个参数。不用 url.ParseQuery 是因为
+// Go 会把值里未转义的 ";" 当成非法分隔符并整项丢弃，而 SIP003 插件参数
+// 本身就常写成 plugin=obfs-local;obfs=http;obfs-host=…（生成器不一定转义分号）。
+func rawQueryValue(raw, want string) string {
+	for _, part := range strings.Split(raw, "&") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		key, err := url.QueryUnescape(k)
+		if err != nil || key != want {
+			continue
+		}
+		if decoded, err := url.QueryUnescape(v); err == nil {
+			return decoded
+		}
+		return v
+	}
+	return ""
+}
+
+// applySSPlugin 把 SIP002 的 plugin 参数（如 obfs-local;obfs=http;obfs-host=…）
+// 转成 mihomo 的 plugin / plugin-opts 字段。此前这里直接丢弃整个查询串，
+// 带混淆或 v2ray-plugin 的 SS 节点会被当成裸 SS 导入，客户端永远连不上。
+// 只映射能确认字段含义的插件；不认识的插件不猜字段，保持普通 SS。
+func applySSPlugin(p model.Proxy, raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	parts := strings.Split(raw, ";")
+	name := strings.ToLower(strings.TrimSpace(parts[0]))
+	kv := map[string]string{}
+	flags := map[string]bool{}
+	for _, part := range parts[1:] {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, hasValue := strings.Cut(part, "=")
+		k = strings.ToLower(strings.TrimSpace(k))
+		if !hasValue {
+			flags[k] = true
+			continue
+		}
+		kv[k] = strings.TrimSpace(v)
+	}
+	switch name {
+	case "obfs-local", "simple-obfs", "obfs":
+		opts := map[string]any{"mode": orDefault(kv["obfs"], "http")}
+		if host := kv["obfs-host"]; host != "" {
+			opts["host"] = host
+		}
+		p["plugin"] = "obfs"
+		p["plugin-opts"] = opts
+	case "v2ray-plugin":
+		opts := map[string]any{"mode": orDefault(kv["mode"], "websocket")}
+		if host := kv["host"]; host != "" {
+			opts["host"] = host
+		}
+		if path := kv["path"]; path != "" {
+			opts["path"] = path
+		}
+		if flags["tls"] || truthy(kv["tls"]) {
+			opts["tls"] = true
+		}
+		p["plugin"] = "v2ray-plugin"
+		p["plugin-opts"] = opts
 	}
 }
 

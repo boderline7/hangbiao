@@ -1,9 +1,10 @@
 // Package model 定义航标（hangbiao）的核心数据结构。
 //
-// 关键设计：策略组是一个有序列表，下标即匹配优先级。规则不维护自己的
-// 全局顺序，而是挂在某个策略组的位置上（Rule.Position = 组 ID）。导出时
-// 按组的先后顺序把各组的规则依次摊平成 rules 数组。要让一条规则排在
-// 「全球直连」前面，只需要把承载它的那个组拖到全球直连上面。
+// 关键设计：策略组是一个有序列表，下标即匹配优先级。规则挂在某个策略组的
+// 位置上（Rule.Position = 组 ID）。手工方案的 Rule.Seq 全为 0，导出时按组
+// 的先后顺序把各组的规则依次摊平；从 ACL4SSR ini 同步来的方案带 Seq，
+// 初始保留上游规则源的原始顺序，用户在界面上拖动含规则的组或调整组内
+// 规则时，由 NormalizeRuleSeq 把显式优先级写回 Seq。
 package model
 
 import (
@@ -157,7 +158,11 @@ type State struct {
 
 // Nodes 合并所有订阅的节点，按名字去重（后者加序号后缀），再按全局筛选规则过滤。
 func (s *State) Nodes() []Proxy {
-	seen := map[string]int{}
+	// used 记录已经占用的最终节点名，nextSuffix 记录每个原名下一个待尝试的序号。
+	// 不能只对原名计数：订阅里可能本来就有 "X 2"，重名节点 "X" 再加后缀时会撞上它，
+	// 产出的 YAML 就会出现两个同名 proxy，客户端直接拒绝加载。
+	used := map[string]bool{}
+	nextSuffix := map[string]int{}
 	out := make([]Proxy, 0, 64)
 	for _, sub := range s.Subs {
 		for _, p := range sub.Nodes {
@@ -168,18 +173,34 @@ func (s *State) Nodes() []Proxy {
 			if !s.nodeAllowed(name) {
 				continue
 			}
-			if n, ok := seen[name]; ok {
-				seen[name] = n + 1
-				clone := Proxy{}
-				for k, v := range p {
-					clone[k] = v
+			if !used[name] {
+				used[name] = true
+				if nextSuffix[name] == 0 {
+					nextSuffix[name] = 1
 				}
-				clone["name"] = name + " " + itoa(n+1)
-				out = append(out, clone)
+				out = append(out, p)
 				continue
 			}
-			seen[name] = 1
-			out = append(out, p)
+			n := nextSuffix[name]
+			var candidate string
+			for {
+				n++
+				candidate = name + " " + itoa(n)
+				if !used[candidate] {
+					break
+				}
+			}
+			nextSuffix[name] = n
+			used[candidate] = true
+			if nextSuffix[candidate] == 0 {
+				nextSuffix[candidate] = 1
+			}
+			clone := Proxy{}
+			for k, v := range p {
+				clone[k] = v
+			}
+			clone["name"] = candidate
+			out = append(out, clone)
 		}
 	}
 	return out
@@ -245,7 +266,7 @@ func (s *State) SyncMembers(before []string) {
 			kept := make([]string, 0, len(g.Members))
 			for _, m := range g.Members {
 				switch {
-				case m == "$nodes", m == "$groups", m == "$regions", m == "DIRECT", m == "REJECT":
+				case isPlaceholderMember(m) || IsBuiltinTarget(m):
 					kept = append(kept, m)
 				case afterSet[m] || groupSet[m]:
 					kept = append(kept, m)
@@ -309,7 +330,7 @@ func (s *State) PruneMembers() {
 		kept := make([]string, 0, len(g.Members))
 		for _, m := range g.Members {
 			switch {
-			case m == "$nodes", m == "$groups", m == "$regions", m == "DIRECT", m == "REJECT":
+			case isPlaceholderMember(m) || IsBuiltinTarget(m):
 				kept = append(kept, m)
 			case nodeSet[m] || groupSet[m]:
 				kept = append(kept, m)
@@ -320,6 +341,47 @@ func (s *State) PruneMembers() {
 		}
 		g.Members = kept
 	}
+}
+
+// isPlaceholderMember 判断是否为导出时动态展开的成员占位符。
+func isPlaceholderMember(m string) bool {
+	switch m {
+	case "$nodes", "$groups", "$regions":
+		return true
+	}
+	return false
+}
+
+// IsBuiltinTarget 判断是否为客户端内置策略，而不是节点名或自定义策略组名。
+// 这些名字不受节点增删与悬空引用清理影响，界面也允许直接把 PASS / REJECT-DROP
+// 等加入策略组，所以必须和自定义成员一样保留。
+func IsBuiltinTarget(m string) bool {
+	switch m {
+	case "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL":
+		return true
+	}
+	return false
+}
+
+// PruneRuleTargets 移除指向已不存在策略组的规则，返回移除条数。
+// 规则只能落到当前存在的策略组或内置策略；删除策略组后若只删组内规则，
+// 其它组里指向它的规则仍会写进配置，导致客户端报 proxy not found。
+func (s *State) PruneRuleTargets() int {
+	groupSet := make(map[string]bool, len(s.Groups))
+	for _, g := range s.Groups {
+		groupSet[g.Name] = true
+	}
+	kept := make([]Rule, 0, len(s.Rules))
+	removed := 0
+	for _, r := range s.Rules {
+		if IsBuiltinTarget(r.Target) || groupSet[r.Target] {
+			kept = append(kept, r)
+			continue
+		}
+		removed++
+	}
+	s.Rules = kept
+	return removed
 }
 
 // filterCache 缓存已编译的正则，避免每次导出都重新 Compile。
@@ -441,6 +503,27 @@ func (s *State) OrderedRules() []Rule {
 	}
 	sort.SliceStable(head, func(i, j int) bool { return head[i].Seq < head[j].Seq })
 	return append(head, tail...)
+}
+
+// NormalizeRuleSeq 把带序号方案（ACL4SSR 同步来的、Seq>0）的 Seq 按当前
+// Rules 切片顺序重排为 1..N。带序号方案的 Rules 顺序就是显式优先级：
+// 界面的组内上移/下移、拖动含规则的策略组都会直接调整这个顺序，再由这里
+// 写回 Seq，导出时按 Seq 排序的结果才和界面上的顺序一致。
+// 全部 Seq 为 0 的手工方案保持不变，仍由策略组顺序决定优先级。
+func (s *State) NormalizeRuleSeq() {
+	numbered := false
+	for _, r := range s.Rules {
+		if r.Seq > 0 {
+			numbered = true
+			break
+		}
+	}
+	if !numbered {
+		return
+	}
+	for i := range s.Rules {
+		s.Rules[i].Seq = i + 1
+	}
 }
 
 func (s *State) rulesByGroupOrder() []Rule {

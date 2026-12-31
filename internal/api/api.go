@@ -412,6 +412,12 @@ func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest st
 			fail(w, 404, "订阅不存在")
 			return
 		}
+		// 粘贴原文导入的订阅没有 URL，既不能自动刷新也不能手动刷新；
+		// 直接拦下，别把它误标成网络失败，更不能拿空地址去请求上游。
+		if strings.TrimSpace(target.URL) == "" {
+			fail(w, 400, "该订阅是通过粘贴原文添加的，没有订阅地址，无法刷新；请删除后重新粘贴")
+			return
+		}
 		nodes, format, traffic, trafficText, err := loadSub(target.URL, "")
 		if err != nil {
 			_ = s.st.Update(func(st *model.State) error {

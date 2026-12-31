@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api.js'
+import {
+  activeRuleGroups,
+  flattenRulesByGroupRank,
+  hasNumberedRules,
+  insertNumberedRule,
+  reseqRules,
+} from '../ruleOrder.js'
 
 // 触屏设备上 HTML5 draggable 基本不生效（iOS 长按还会弹原生拖拽），
 // 这类设备走 pointer 拖拽，并额外给上移/下移按钮保底。
@@ -89,8 +96,13 @@ export default function Groups({ state, mutate, replace, toast, nodeNames }) {
   const moveGroup = (from, to) => {
     if (from === null || to === null || from === to) return
     mutate((s) => {
+      const before = activeRuleGroups(s.groups, s.rules)
       const [item] = s.groups.splice(from, 1)
       s.groups.splice(to, 0, item)
+      if (!hasNumberedRules(s.rules) || activeRuleGroups(s.groups, s.rules) === before) return
+      // 带序号方案：用户明确把承载规则的组挪到新的优先级后，按新的组顺序
+      // 稳定重排全部规则（组内相对顺序不变）并重写 seq，导出才会真正跟着变。
+      s.rules = flattenRulesByGroupRank(s.groups, s.rules)
     })
   }
 
@@ -117,10 +129,12 @@ export default function Groups({ state, mutate, replace, toast, nodeNames }) {
   }
 
   const removeGroup = (g) => {
-    if (!window.confirm(`删除策略组「${g.name}」？组内规则会一起删除。`)) return
+    const pointing = state.rules.filter((r) => r.position !== g.id && r.target === g.name).length
+    const extra = pointing ? `，另有 ${pointing} 条规则指向它也会一起删除` : ''
+    if (!window.confirm(`删除策略组「${g.name}」？组内规则会一起删除${extra}。`)) return
     mutate((s) => {
       s.groups = s.groups.filter((x) => x.id !== g.id)
-      s.rules = s.rules.filter((r) => r.position !== g.id)
+      s.rules = s.rules.filter((r) => r.position !== g.id && r.target !== g.name)
     })
   }
 
@@ -190,9 +204,10 @@ export default function Groups({ state, mutate, replace, toast, nodeNames }) {
           <div className="note">
             已同步 ACL4SSR{' '}
             {presets[0].revision ? presets[0].revision.slice(0, 7) : ''}
-            {presets[0].fetchedAt ? ` · 同步于 ${presets[0].fetchedAt}` : ''}。载入后，列表里的先后顺序
-            就是客户端的匹配优先级：靠上的组先命中。把「广告拦截」拖到「全球直连」上面，它的规则就会排在
-            CN 直连之前；拖到最下面则几乎不会生效。
+            {presets[0].fetchedAt ? ` · 同步于 ${presets[0].fetchedAt}` : ''}。列表里的先后顺序就是分组优先级：
+            靠上的组先命中。把「广告拦截」拖到「全球直连」上面，它的规则就会整体排到直连规则之前；拖到最下面则几乎不会生效。
+            ACL4SSR 方案首次载入会保留上游 ini 的原始规则顺序（可能交错在不同组之间），第一次拖动承载规则的组后按新的组顺序重排并保存；
+            纯手工创建的方案始终直接按组顺序导出。
           </div>
         )}
       </div>
@@ -456,14 +471,19 @@ function GroupBody({ group, groups, rules, nodeNames, mutate, toast, ruleSets })
   const addRule = (rule) => {
     if (!rule.value) return
     mutate((s) => {
-      s.rules.push({
+      const fresh = {
         id: 'r' + Math.random().toString(16).slice(2, 10),
         type: rule.type,
         value: rule.value,
         target: rule.target || group.name,
         position: group.id,
         params: rule.params || '',
-      })
+      }
+      if (!hasNumberedRules(s.rules)) {
+        s.rules.push(fresh)
+        return
+      }
+      s.rules = insertNumberedRule(s.groups, s.rules, fresh)
     })
   }
 
@@ -480,6 +500,7 @@ function GroupBody({ group, groups, rules, nodeNames, mutate, toast, ruleSets })
       const tmp = s.rules[cur]
       s.rules[cur] = s.rules[swap]
       s.rules[swap] = tmp
+      if (hasNumberedRules(s.rules)) reseqRules(s.rules)
     })
   }
 

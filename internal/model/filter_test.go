@@ -39,3 +39,33 @@ func TestNodeFilter(t *testing.T) {
 		t.Errorf("非法正则应被忽略，实际 %v", got)
 	}
 }
+
+// 重名节点加序号后缀时不能和本来就叫「X 2」的节点撞名，否则导出的 proxies
+// 出现重复 name，mihomo 会直接判定配置无效。
+func TestNodesDeduplicateWithoutNameCollision(t *testing.T) {
+	st := &State{
+		Subs: []Subscription{
+			{Nodes: []Proxy{{"name": "节点A"}, {"name": "节点A"}, {"name": "节点A 2"}}},
+			{Nodes: []Proxy{{"name": "节点A"}, {"name": "节点B"}, {"name": "节点B"}}},
+		},
+	}
+	got := names(st.Nodes())
+	want := []string{"节点A", "节点A 2", "节点A 2 2", "节点A 3", "节点B", "节点B 2"}
+	if len(got) != len(want) {
+		t.Fatalf("节点数 = %d，期望 %d：%v", len(got), len(want), got)
+	}
+	seen := map[string]bool{}
+	for i, name := range got {
+		if name != want[i] {
+			t.Errorf("第 %d 个节点 = %q，期望 %q（全部：%v）", i+1, name, want[i], got)
+		}
+		if seen[name] {
+			t.Errorf("节点名重复：%q", name)
+		}
+		seen[name] = true
+	}
+	// 只改副本的名字，原始订阅里的第一个节点不能被连带改名。
+	if st.Subs[0].Nodes[0].Name() != "节点A" {
+		t.Errorf("原始节点被改动：%q", st.Subs[0].Nodes[0].Name())
+	}
+}

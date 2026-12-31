@@ -7,6 +7,7 @@ export default function Subs({ state, replace, toast }) {
   const [paste, setPaste] = useState('')
   const [busy, setBusy] = useState('')
   const [open, setOpen] = useState(() => new Set())
+  const refreshable = state.subs.filter((s) => (s.url || '').trim()).length
 
   const add = async () => {
     if (!url.trim() && !paste.trim()) {
@@ -118,12 +119,13 @@ export default function Subs({ state, replace, toast }) {
           <h2>已添加的订阅</h2>
           <div className="spacer" />
           <span className="hint">
-            共 {state.subs.length} 个 · 每 {state.settings.updateInterval || 24} 小时自动刷新
+            共 {state.subs.length} 个{refreshable < state.subs.length ? `（${state.subs.length - refreshable} 个为粘贴导入，不参与刷新）` : ''} · 每 {state.settings.updateInterval || 24} 小时自动刷新
           </span>
           <button
             className="btn btn-sm"
             onClick={refreshAll}
-            disabled={busy === 'all' || state.subs.length === 0}
+            disabled={busy === 'all' || refreshable === 0}
+            title={refreshable === 0 ? '没有带订阅地址的订阅可刷新' : undefined}
           >
             {busy === 'all' ? '刷新中…' : '全部刷新'}
           </button>
@@ -147,7 +149,12 @@ export default function Subs({ state, replace, toast }) {
               <button className="btn btn-sm" onClick={() => toggle(sub.id)}>
                 {open.has(sub.id) ? '收起节点' : '查看节点'}
               </button>
-              <button className="btn btn-sm" onClick={() => refresh(sub.id)} disabled={busy === sub.id}>
+              <button
+                className="btn btn-sm"
+                onClick={() => refresh(sub.id)}
+                disabled={busy === sub.id || !(sub.url || '').trim()}
+                title={!(sub.url || '').trim() ? '粘贴原文导入的订阅没有地址，无法刷新' : undefined}
+              >
                 {busy === sub.id ? '刷新中…' : '刷新'}
               </button>
               <button className="btn btn-sm btn-danger" onClick={() => remove(sub)}>

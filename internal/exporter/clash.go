@@ -119,11 +119,6 @@ func Build(st *model.State, format string) (Result, error) {
 
 // ---------- 成员展开 ----------
 
-var builtinTargets = map[string]bool{
-	"DIRECT": true, "REJECT": true, "REJECT-DROP": true,
-	"PASS": true, "COMPATIBLE": true, "GLOBAL": true,
-}
-
 type refs struct {
 	nodes  []string
 	groups []string
@@ -184,7 +179,7 @@ func expandMembers(g model.Group, r refs) []string {
 				add(n)
 			}
 		default:
-			if builtinTargets[m] || knownNode[m] || knownGroup[m] {
+			if model.IsBuiltinTarget(m) || knownNode[m] || knownGroup[m] {
 				add(m)
 			}
 		}

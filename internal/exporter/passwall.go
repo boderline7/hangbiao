@@ -104,7 +104,9 @@ func passwallLink(p model.Proxy) (string, bool) {
 			return "", false
 		}
 		q := url.Values{}
-		q.Set("encryption", "none")
+		// VLESS Encryption（mlkem768x25519plus.…）由订阅解析透传到节点顶层，
+		// 重新生成分享链接时必须原样带回；普通节点没有该字段才写 none。
+		q.Set("encryption", orDefaultStr(p.String("encryption"), "none"))
 		setTLSQuery(q, p)
 		setTransportQuery(q, p)
 		if flow := p.String("flow"); flow != "" {

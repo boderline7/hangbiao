@@ -184,6 +184,49 @@ func TestPassWallEmpty(t *testing.T) {
 	}
 }
 
+// 订阅链接里的 VLESS Encryption 不能在建 PassWall 分享链接时被写回 none，
+// 否则加密节点换一个客户端就握手失败。
+func TestPassWallPreservesVlessEncryption(t *testing.T) {
+	enc := "mlkem768x25519plus.native.0rtt.K1.K2"
+	st := passwallState(
+		model.Proxy{
+			"name": "encrypted", "type": "vless", "server": "vl.example.com", "port": 443,
+			"uuid": "uuid-1", "tls": true, "servername": "s.example.com",
+			"encryption": enc, "flow": "xtls-rprx-vision",
+		},
+		model.Proxy{
+			"name": "plain", "type": "vless", "server": "vl2.example.com", "port": 443,
+			"uuid": "uuid-2", "tls": true, "servername": "s2.example.com",
+		},
+	)
+	res := PassWall(st)
+	if res.Kept != 2 {
+		t.Fatalf("应转换 2 个节点，实际 %d：%v", res.Kept, res.Warnings)
+	}
+	raw, err := base64.StdEncoding.DecodeString(string(res.Body))
+	if err != nil {
+		t.Fatalf("订阅不是标准 Base64：%v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	u, err := url.Parse(lines[0])
+	if err != nil {
+		t.Fatalf("解析导出链接：%v", err)
+	}
+	if got := u.Query().Get("encryption"); got != enc {
+		t.Errorf("encryption = %q，期望原样保留 %q", got, enc)
+	}
+	if u.Query().Get("security") != "tls" || u.Query().Get("flow") != "xtls-rprx-vision" {
+		t.Errorf("TLS / flow 参数丢失：%s", lines[0])
+	}
+	u2, err := url.Parse(lines[1])
+	if err != nil {
+		t.Fatalf("解析第二条链接：%v", err)
+	}
+	if got := u2.Query().Get("encryption"); got != "none" {
+		t.Errorf("普通节点 encryption = %q，期望 none", got)
+	}
+}
+
 // 导出的订阅必须能被重新解析成同样的节点，否则 PassWall 那边就是一堆无效链接。
 func TestPassWallRoundTrip(t *testing.T) {
 	st := passwallState(
