@@ -109,8 +109,73 @@ jobs:
           path: dist/*
           retention-days: 7
 
-  release:
+  native:
     needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装构建 apk-tools v3 的工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential meson ninja-build pkg-config libssl-dev zlib1g-dev
+      - name: 构建 apk mkpkg（v3.0.8）
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v3.0.8 https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
+          meson setup /tmp/apk-tools/build /tmp/apk-tools \
+            -Ddocs=disabled -Dhelp=disabled -Dlua=disabled -Dpython=disabled \
+            -Dtests=disabled -Dzstd=disabled -Durl_backend=wget -Dcrypto_backend=openssl
+          ninja -C /tmp/apk-tools/build src/apk
+          /tmp/apk-tools/build/src/apk --version
+      - name: 收集六架构二进制
+        uses: actions/download-artifact@v4
+        with:
+          pattern: openwrt-asset-*
+          path: native-input
+          merge-multiple: true
+      - name: 生成 apk、ipk 与自解压 run
+        run: |
+          set -euo pipefail
+          chmod +x deploy/openwrt/build_native.sh deploy/openwrt/*.sh deploy/openwrt/overlay/etc/init.d/hangbiao
+          bash -n deploy/openwrt/build_native.sh
+          sh -n deploy/openwrt/hangbiao-launcher.sh
+          sh -n deploy/openwrt/postinst.sh
+          sh -n deploy/openwrt/run-header.sh
+          sudo bash deploy/openwrt/build_native.sh /tmp/apk-tools/build/src/apk "0.1.0-r${{ github.run_number }}" dist native-input
+          ls -lh dist
+          file dist/hangbiao_* dist/hangbiao-*.run
+          ar t dist/hangbiao_*_all.ipk
+      - name: 验证 ipk 与 apk 能被包管理器读取（不需要 root/procd）
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/ipk-check
+          cd /tmp/ipk-check
+          ar x "$GITHUB_WORKSPACE"/dist/hangbiao_*_all.ipk
+          mkdir data control
+          tar -xzf data.tar.gz -C data
+          tar -xzf control.tar.gz -C control
+          test -x data/usr/bin/hangbiao
+          test -x data/usr/lib/hangbiao/hangbiao-linux-arm64
+          test -x data/usr/lib/hangbiao/hangbiao-linux-x86_64
+          test -x data/etc/init.d/hangbiao
+          test -f data/www/luci-static/resources/view/hangbiao/index.js
+          grep -q '^Package: luci-app-hangbiao$' control/control
+          mkdir -p /tmp/apk-root/etc/apk /tmp/apk-root/usr/bin
+          echo "noarch" > /tmp/apk-root/etc/apk/arch
+          sudo /tmp/apk-tools/build/src/apk --root /tmp/apk-root --arch noarch --allow-untrusted --no-scripts add --initdb "$GITHUB_WORKSPACE"/dist/hangbiao_*_noarch.apk
+          test -x /tmp/apk-root/usr/bin/hangbiao
+          test -x /tmp/apk-root/usr/lib/hangbiao/hangbiao-linux-arm64
+          test -x /tmp/apk-root/etc/init.d/hangbiao
+          test -f /tmp/apk-root/www/luci-static/resources/view/hangbiao/index.js
+      - name: 上传原生软件包
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-native-packages
+          path: dist/*
+          retention-days: 7
+
+  release:
+    needs: [build, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,6 +189,12 @@ jobs:
           pattern: openwrt-asset-*
           path: dist
           merge-multiple: true
+      - name: 收集原生安装包
+        uses: actions/download-artifact@v4
+        with:
+          name: openwrt-native-packages
+          path: dist
+          merge-multiple: true
       - name: 生成校验文件并发布 GitHub Release
         shell: bash
         env:
@@ -131,7 +202,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh dist
-          (cd dist && sha256sum hangbiao-* > SHA256SUMS)
+          (cd dist && sha256sum hangbiao-* hangbiao_* > SHA256SUMS)
           TAG="openwrt-build-${{ github.run_number }}"
           gh release create "$TAG" dist/* \
             --repo "${{ github.repository }}" \

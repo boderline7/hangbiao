@@ -1,8 +1,24 @@
 # 航标 · OpenWrt / LibWrt 通用构建
 
-本构建不依赖 Docker。每个架构都提供两种文件：
+本构建不依赖 Docker。每次发布同时提供**原生安装包**和**按架构拆分的文件包**。
 
-- `hangbiao-openwrt-<架构>.tar.gz`：OpenWrt 根目录覆盖包，内含航标程序、procd 启动脚本和新版 LuCI「服务 → 航标」入口。
+## 一、原生安装包（推荐，一个文件自动识别 CPU）
+
+这三个原生包都同时携带六种架构的静态程序，安装时/运行时按设备 CPU 自动选择；不依赖 Docker、libc 或额外运行库。配置与规则缓存仍在 `/etc/hangbiao/`，包本身只安装程序和 LuCI 菜单。
+
+| 系统 | 下载 | 安装 |
+| --- | --- | --- |
+| LibWrt 25.12、OpenWrt 24.10+（apk v3） | `hangbiao_<版本>_noarch.apk` | `apk add --allow-untrusted /tmp/hangbiao_<版本>_noarch.apk` |
+| 使用 opkg 的较旧 OpenWrt | `hangbiao_<版本>_all.ipk` | `opkg install /tmp/hangbiao_<版本>_all.ipk` |
+| 任意上述 OpenWrt，想用单文件安装器 | `hangbiao-<版本>.run` | `sh hangbiao-<版本>.run` |
+
+原生安装包安装后自动启用并启动服务、刷新 LuCI 菜单。`.run` 也支持自动识别 x86_64、x86_32、ARM64、ARMv7、ARMv6、ARMv5，可用 `sh hangbiao-<版本>.run --uninstall` 卸载。`apk del luci-app-hangbiao` 或 `opkg remove luci-app-hangbiao` 可卸载对应包；三者都不会自动删除 `/etc/hangbiao/` 中的配置和规则缓存。
+
+**NN6000 V2（LibWrt 25.12）请直接用 `.apk`**；没有包管理器或想手工检查每个文件的，可以继续用下面的按架构文件包。
+
+## 二、按架构拆分的文件包
+
+- `hangbiao-openwrt-<架构>.tar.gz`：只含一个架构的根目录覆盖包，体积最小，内含航标程序、procd 启动脚本和新版 LuCI「服务 → 航标」入口。
 - `hangbiao-linux-<架构>`：同一次编译出的独立二进制，适合自己写启动脚本或放到其他 Linux。
 - `SHA256SUMS`：全部产物的 SHA-256 校验值。
 

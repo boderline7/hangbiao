@@ -51,11 +51,12 @@ docker run -d --name hangbiao \
 
 每次推送 `main`，除了构建多架构 Docker 镜像，还会自动交叉编译六种 Linux/OpenWrt 架构（`x86_64`、`x86_32`、`arm64`、`armv7`、`armv6`、`armv5`），附在 GitHub Releases 的 `openwrt-build-<运行序号>` 里：
 
-- `hangbiao-openwrt-<架构>.tar.gz`：根目录覆盖包，含静态二进制、procd 启动脚本、持久数据目录 `/etc/hangbiao` 和新版 JavaScript LuCI 的「服务 → 航标」入口。
+- **原生包**：`hangbiao_<版本>_noarch.apk`（apk-tools v3，LibWrt 25.12）、`hangbiao_<版本>_all.ipk`（旧版 opkg）、`hangbiao-<版本>.run`（自解压安装器）。三者都同时携带六种架构的静态程序并自动识别 CPU，安装后自动启用 procd 服务并刷新 LuCI 菜单。
+- `hangbiao-openwrt-<架构>.tar.gz`：只含单个架构的根目录覆盖包，体积更小。
 - `hangbiao-linux-<架构>`：同次编译的独立二进制。
 - `SHA256SUMS`：校验值。
 
-NN6000 V2 的 [LibWrt 25.12 固件](https://github.com/msq880/nn6000-firmware)目标为 `qualcommax/ipq60xx`，选 **arm64**。典型安装：
+NN6000 V2 的 [LibWrt 25.12 固件](https://github.com/msq880/nn6000-firmware)目标为 `qualcommax/ipq60xx`，系统用 `apk`。推荐下载 `hangbiao_<版本>_noarch.apk` 后执行 `apk add --allow-untrusted /tmp/hangbiao_<版本>_noarch.apk`。也可以下载较小的 `hangbiao-openwrt-arm64.tar.gz`，典型安装：
 
 ```sh
 tar -xzf hangbiao-openwrt-arm64.tar.gz -C /
