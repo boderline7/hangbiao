@@ -36,6 +36,10 @@ export const api = {
   refreshSub: (id) => request(`/api/subs/${id}/refresh`, { method: 'POST' }),
   refreshAllSubs: () => request('/api/subs/refresh', { method: 'POST' }),
   checkRuleSets: () => request('/api/rulesets/check', { method: 'POST' }),
+  ruleCache: () => request('/api/rulesets/cache'),
+  refreshRuleSets: () => request('/api/rulesets/refresh', { method: 'POST' }),
+  testProxy: (proxy) =>
+    request('/api/proxy/test', { method: 'POST', headers: jsonHeaders, body: JSON.stringify({ proxy }) }),
   deleteSub: (id) => request(`/api/subs/${id}`, { method: 'DELETE' }),
   exportConfig: (format) => request(`/api/export?format=${encodeURIComponent(format)}`),
   downloadUrl: (format) => `/api/export?format=${encodeURIComponent(format)}&download=1`,

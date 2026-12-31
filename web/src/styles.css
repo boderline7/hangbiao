@@ -324,6 +324,12 @@ textarea {
   border-color: transparent;
 }
 
+.badge.warn {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-color: transparent;
+}
+
 .group {
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);

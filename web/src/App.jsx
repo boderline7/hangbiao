@@ -192,7 +192,7 @@ export default function App() {
         <Subs state={state} replace={replace} toast={showToast} nodeNames={nodeNames} />
       )}
       {tab === 'export' && <ExportPage state={state} target={target} setTarget={changeTarget} />}
-      {tab === 'settings' && <SettingsPage state={state} mutate={mutate} target={target} />}
+      {tab === 'settings' && <SettingsPage state={state} mutate={mutate} target={target} toast={showToast} />}
 
       {toast && <div className={'toast' + (toast.kind === 'error' ? ' error' : '')}>{toast.msg}</div>}
     </div>

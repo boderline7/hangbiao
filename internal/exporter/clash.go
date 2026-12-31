@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -96,16 +97,22 @@ func bypassRules(s model.Settings) []string {
 }
 
 func Build(st *model.State, format string) (Result, error) {
+	return BuildWithOptions(st, format, Options{})
+}
+
+// BuildWithOptions 按导出选项渲染。目前选项只影响 Clash / Shadowrocket
+// 这类 YAML 配置；PassWall 只发节点分享链接，不受规则内置开关影响。
+func BuildWithOptions(st *model.State, format string, opts Options) (Result, error) {
 	switch format {
 	case "", "clash", "yaml", "auto":
-		r, err := Clash(st)
+		r, err := clashYAML(st, targetClash, opts)
 		if err != nil {
 			return Result{}, err
 		}
 		r.Filename = safeName(st.Settings.Title) + ".yaml"
 		return r, nil
 	case "shadowrocket", "sr":
-		r, err := Shadowrocket(st)
+		r, err := clashYAML(st, targetShadowrocket, opts)
 		if err != nil {
 			return Result{}, err
 		}
@@ -273,7 +280,12 @@ const (
 
 // Clash 输出 mihomo 完整配置。
 func Clash(st *model.State) (Result, error) {
-	return clashYAML(st, targetClash)
+	return ClashWithOptions(st, Options{})
+}
+
+// ClashWithOptions 输出 mihomo 配置，可选择把规则内容直接展开进订阅。
+func ClashWithOptions(st *model.State, opts Options) (Result, error) {
+	return clashYAML(st, targetClash, opts)
 }
 
 // dropMihomoOnlyProxyKeys 裁掉节点里 mihomo 专属、小火箭不认的键。
@@ -299,10 +311,15 @@ func dropMihomoOnlyProxyKeys(p model.Proxy) model.Proxy {
 
 // Shadowrocket 复用 Clash 渲染，去掉 mihomo 专属键。
 func Shadowrocket(st *model.State) (Result, error) {
-	return clashYAML(st, targetShadowrocket)
+	return ShadowrocketWithOptions(st, Options{})
 }
 
-func clashYAML(st *model.State, target clashTarget) (Result, error) {
+// ShadowrocketWithOptions 输出小火箭使用的 Clash YAML 子集。
+func ShadowrocketWithOptions(st *model.State, opts Options) (Result, error) {
+	return clashYAML(st, targetShadowrocket, opts)
+}
+
+func clashYAML(st *model.State, target clashTarget, opts Options) (Result, error) {
 	mihomo := target == targetClash
 	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	ref := collectRefs(st)
@@ -402,20 +419,23 @@ func clashYAML(st *model.State, target clashTarget) (Result, error) {
 
 	used := st.UsedRuleSets()
 	rp := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-	for _, rs := range st.RuleSets {
-		if !used[rs.Name] {
-			continue
+	// 规则内置时不再输出任何 rule-providers；客户端不需要也不应该再去拉链接。
+	if !opts.InlineRules {
+		for _, rs := range st.RuleSets {
+			if !used[rs.Name] {
+				continue
+			}
+			inner := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			appendKV(inner, "type", "http")
+			appendKV(inner, "behavior", rs.Behavior)
+			if rs.Format != "" {
+				appendKV(inner, "format", rs.Format)
+			}
+			appendKV(inner, "url", sub.RewriteURL(rs.URL))
+			appendKV(inner, "path", rs.Path)
+			appendKV(inner, "interval", rs.Interval)
+			appendNode(rp, rs.Name, inner)
 		}
-		inner := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		appendKV(inner, "type", "http")
-		appendKV(inner, "behavior", rs.Behavior)
-		if rs.Format != "" {
-			appendKV(inner, "format", rs.Format)
-		}
-		appendKV(inner, "url", sub.RewriteURL(rs.URL))
-		appendKV(inner, "path", rs.Path)
-		appendKV(inner, "interval", rs.Interval)
-		appendNode(rp, rs.Name, inner)
 	}
 	if len(rp.Content) > 0 {
 		appendNode(root, "rule-providers", rp)
@@ -426,7 +446,18 @@ func clashYAML(st *model.State, target clashTarget) (Result, error) {
 	for _, line := range bypassRules(st.Settings) {
 		rseq.Content = append(rseq.Content, scalar(line))
 	}
+	inline := newInlineRenderer(opts)
 	for _, r := range st.OrderedRules() {
+		if opts.InlineRules && strings.EqualFold(r.Type, "RULE-SET") {
+			lines, err := inline.expand(st, r)
+			if err != nil {
+				return Result{}, err
+			}
+			for _, line := range lines {
+				rseq.Content = append(rseq.Content, scalar(line))
+			}
+			continue
+		}
 		rseq.Content = append(rseq.Content, scalar(r.Line()))
 	}
 	rseq.Content = append(rseq.Content, scalar("MATCH,"+st.FinalTarget()))

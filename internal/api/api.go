@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -18,6 +19,8 @@ import (
 
 	"towerdocker/internal/exporter"
 	"towerdocker/internal/model"
+	"towerdocker/internal/outbound"
+	"towerdocker/internal/ruleset"
 	"towerdocker/internal/scheme"
 	"towerdocker/internal/store"
 	"towerdocker/internal/sub"
@@ -26,10 +29,11 @@ import (
 type Server struct {
 	st     *store.Store
 	static fs.FS
+	rules  *ruleset.Manager
 }
 
-func New(st *store.Store, static fs.FS) *Server {
-	return &Server{st: st, static: static}
+func New(st *store.Store, static fs.FS, rules *ruleset.Manager) *Server {
+	return &Server{st: st, static: static, rules: rules}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +115,20 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		writeState(w, s.st.Get())
 	case route == "rulesets/check" && r.Method == http.MethodPost:
 		writeJSON(w, 200, s.checkRuleSets(r.Context()))
+	case route == "rulesets/cache":
+		if r.Method != http.MethodGet {
+			fail(w, 405, "method not allowed")
+			return
+		}
+		s.handleRulesCache(w)
+	case route == "rulesets/refresh" && r.Method == http.MethodPost:
+		s.handleRulesRefresh(w, r)
+	case route == "proxy/test":
+		if r.Method != http.MethodPost {
+			fail(w, 405, "method not allowed")
+			return
+		}
+		s.handleProxyTest(w, r)
 	case strings.HasPrefix(route, "subs/"):
 		s.handleSubAction(w, r, strings.TrimPrefix(route, "subs/"))
 	case route == "export":
@@ -137,6 +155,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "状态解析失败："+err.Error())
 			return
 		}
+		if _, err := outbound.ParseProxy(incoming.Settings.PullProxy); err != nil {
+			fail(w, 400, "加速代理设置无效："+err.Error())
+			return
+		}
 		err := s.st.Update(func(cur *model.State) error {
 			cur.Groups = incoming.Groups
 			cur.Rules = incoming.Rules
@@ -147,6 +169,11 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			fail(w, 400, "保存失败："+err.Error())
 			return
+		}
+		// 校验已在写盘前完成；这里切换后续拉取使用的出站配置，无需重启。
+		_ = outbound.Configure(incoming.Settings.PullProxy)
+		if s.rules != nil {
+			s.rules.Wake()
 		}
 		writeState(w, s.st.Get())
 	default:
@@ -178,6 +205,9 @@ func (s *Server) handleApplyPreset(w http.ResponseWriter, r *http.Request, id st
 		fail(w, 400, err.Error())
 		return
 	}
+	if s.rules != nil {
+		s.rules.Wake()
+	}
 	writeState(w, s.st.Get())
 }
 
@@ -193,7 +223,7 @@ func (s *Server) handleAddSub(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请求解析失败："+err.Error())
 		return
 	}
-	nodes, format, traffic, trafficText, err := loadSub(req.URL, req.Content)
+	nodes, format, traffic, trafficText, route, err := loadSubWithRoute(req.URL, req.Content)
 	if err != nil {
 		fail(w, 400, "订阅读取失败："+err.Error())
 		return
@@ -207,6 +237,7 @@ func (s *Server) handleAddSub(w http.ResponseWriter, r *http.Request) {
 		Format:      format,
 		Traffic:     traffic,
 		TrafficText: trafficText,
+		LastRoute:   route,
 	}
 	beforeNames := s.st.Get().NodeNames()
 	if err := s.st.Update(func(st *model.State) error {
@@ -290,6 +321,7 @@ func (s *Server) refreshSubs(pick func(model.Subscription) bool) (int, int) {
 		name                       string
 		nodes                      []model.Proxy
 		format, traffic, trafficTx string
+		route                      string
 		err                        error
 	}
 	cur := s.st.Get()
@@ -298,11 +330,13 @@ func (s *Server) refreshSubs(pick func(model.Subscription) bool) (int, int) {
 		if sb.URL == "" || !pick(sb) {
 			continue
 		}
-		nodes, format, traffic, trafficText, err := loadSub(sb.URL, "")
+		nodes, format, traffic, trafficText, route, err := loadSubWithRoute(sb.URL, "")
 		if err != nil {
 			log.Printf("订阅刷新失败：%s（%s）：%v", sb.Name, sb.URL, err)
+		} else {
+			log.Printf("订阅刷新成功：%s（%s）", sb.Name, outbound.RouteLabel(route))
 		}
-		items = append(items, fetched{sb.ID, sb.Name, nodes, format, traffic, trafficText, err})
+		items = append(items, fetched{sb.ID, sb.Name, nodes, format, traffic, trafficText, route, err})
 	}
 	if len(items) == 0 {
 		return 0, 0
@@ -330,6 +364,7 @@ func (s *Server) refreshSubs(pick func(model.Subscription) bool) (int, int) {
 				st.Subs[i].Format = it.format
 				st.Subs[i].Traffic = it.traffic
 				st.Subs[i].TrafficText = it.trafficTx
+				st.Subs[i].LastRoute = it.route
 				st.Subs[i].Error = ""
 			}
 		}
@@ -377,6 +412,83 @@ func (s *Server) checkRuleSets(ctx context.Context) ruleSetCheckResp {
 	return res
 }
 
+type rulesCacheResp struct {
+	Items  []ruleset.Status `json:"items"`
+	Total  int              `json:"total"`
+	Cached int              `json:"cached"`
+	Needed int              `json:"needed"`
+	Ready  int              `json:"ready"`
+	AllOK  bool             `json:"allReady"`
+}
+
+// rulesCacheState 汇总当前配置的每条规则集缓存情况。AllOK 只看真正被规则
+// 引用的规则集：它们全部有可读且受支持的缓存，订阅才能成功生成内置版本。
+func (s *Server) rulesCacheState(st *model.State) rulesCacheResp {
+	resp := rulesCacheResp{Items: []ruleset.Status{}, Total: len(st.RuleSets), AllOK: true}
+	if s.rules == nil {
+		resp.AllOK = false
+		return resp
+	}
+	resp.Items = s.rules.Statuses(st.RuleSets)
+	used := st.UsedRuleSets()
+	for i, rs := range st.RuleSets {
+		stt := resp.Items[i]
+		if stt.Cached {
+			resp.Cached++
+		}
+		if used[rs.Name] {
+			resp.Needed++
+			if stt.Cached && stt.InlineSupported {
+				resp.Ready++
+			}
+		}
+	}
+	resp.AllOK = resp.Ready == resp.Needed
+	return resp
+}
+
+func (s *Server) handleRulesCache(w http.ResponseWriter) {
+	if s.rules == nil {
+		fail(w, 503, "规则缓存尚未初始化")
+		return
+	}
+	writeJSON(w, 200, s.rulesCacheState(s.st.Get()))
+}
+
+func (s *Server) handleRulesRefresh(w http.ResponseWriter, r *http.Request) {
+	if s.rules == nil {
+		fail(w, 503, "规则缓存尚未初始化")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	st := s.st.Get()
+	sum := s.rules.Refresh(ctx, st.RuleSets, true)
+	log.Printf("手动更新规则内容：成功 %d 个，失败 %d 个", sum.OK, sum.Failed)
+	state := s.rulesCacheState(s.st.Get())
+	writeJSON(w, 200, struct {
+		rulesCacheResp
+		Summary ruleset.RefreshSummary `json:"summary"`
+	}{state, sum})
+}
+
+func (s *Server) handleProxyTest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Proxy string `json:"proxy"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		fail(w, 400, "请求解析失败："+err.Error())
+		return
+	}
+	if _, err := outbound.ParseProxy(req.Proxy); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	res := outbound.TestProxy(r.Context(), req.Proxy, "", 8*time.Second)
+	log.Printf("测试拉取加速代理：%s → ok=%v", res.Host, res.OK)
+	writeJSON(w, 200, res)
+}
+
 func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest string) {
 	id, action, _ := strings.Cut(rest, "/")
 	if id == "" {
@@ -418,7 +530,7 @@ func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest st
 			fail(w, 400, "该订阅是通过粘贴原文添加的，没有订阅地址，无法刷新；请删除后重新粘贴")
 			return
 		}
-		nodes, format, traffic, trafficText, err := loadSub(target.URL, "")
+		nodes, format, traffic, trafficText, route, err := loadSubWithRoute(target.URL, "")
 		if err != nil {
 			_ = s.st.Update(func(st *model.State) error {
 				for i := range st.Subs {
@@ -440,6 +552,7 @@ func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest st
 					st.Subs[i].Format = format
 					st.Subs[i].Traffic = traffic
 					st.Subs[i].TrafficText = trafficText
+					st.Subs[i].LastRoute = route
 					st.Subs[i].Error = ""
 					st.Subs[i].UpdatedAt = store.Now()
 				}
@@ -457,10 +570,19 @@ func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest st
 	}
 }
 
+func (s *Server) exportOptions(st *model.State) exporter.Options {
+	return exporter.Options{InlineRules: st.Settings.InlineRules, Rules: s.rules}
+}
+
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
-	res, err := exporter.Build(s.st.Get(), format)
+	st := s.st.Get()
+	res, err := exporter.BuildWithOptions(st, format, s.exportOptions(st))
 	if err != nil {
+		if errors.Is(err, exporter.ErrRulesUnavailable) {
+			fail(w, 503, err.Error())
+			return
+		}
 		fail(w, 400, err.Error())
 		return
 	}
@@ -471,9 +593,12 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{
-		"body":     string(res.Body),
-		"filename": res.Filename,
-		"warnings": res.Warnings,
+		"body":         string(res.Body),
+		"filename":     res.Filename,
+		"warnings":     res.Warnings,
+		"bytes":        len(res.Body),
+		"inlineRules":  st.Settings.InlineRules && format != "passwall" && format != "pw",
+		"pullProxySet": strings.TrimSpace(st.Settings.PullProxy) != "",
 	})
 }
 
@@ -487,9 +612,13 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 	if format == "" || format == "auto" {
 		format = detectFormat(r.UserAgent())
 	}
-	res, err := exporter.Build(st, format)
+	res, err := exporter.BuildWithOptions(st, format, s.exportOptions(st))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		code := http.StatusBadRequest
+		if errors.Is(err, exporter.ErrRulesUnavailable) {
+			code = http.StatusServiceUnavailable
+		}
+		http.Error(w, err.Error(), code)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -574,6 +703,13 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 // ---------- 内部工具 ----------
 
 func loadSub(rawURL, content string) ([]model.Proxy, string, string, string, error) {
+	nodes, format, traffic, trafficText, _, err := loadSubWithRoute(rawURL, content)
+	return nodes, format, traffic, trafficText, err
+}
+
+// loadSubWithRoute 与 loadSub 相同，并额外返回本次网络拉取实际走的路线
+// （由 outbound 定义：proxy / direct）。直接解析粘贴内容时路线为空。
+func loadSubWithRoute(rawURL, content string) ([]model.Proxy, string, string, string, string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	// 地址栏里填的是明文链接或整段订阅内容时，直接按内容解析，
 	// 否则 http.NewRequest 会报 unsupported protocol scheme "hysteria2"
@@ -584,34 +720,38 @@ func loadSub(rawURL, content string) ([]model.Proxy, string, string, string, err
 	traffic, trafficText := "", ""
 	if len(body) == 0 {
 		if rawURL == "" {
-			return nil, "", "", "", fmt.Errorf("缺少订阅地址或订阅内容")
+			return nil, "", "", "", "", fmt.Errorf("缺少订阅地址或订阅内容")
 		}
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
 		if err != nil {
-			return nil, "", "", "", err
+			return nil, "", "", "", "", err
 		}
 		req.Header.Set("User-Agent", "clash.meta/1.18.0 hangbiao")
 		req.Header.Set("Accept", "*/*")
-		client := &http.Client{Timeout: 45 * time.Second}
-		resp, err := client.Do(req)
+		resp, route, err := outbound.Do(context.Background(), 45*time.Second, req)
 		if err != nil {
-			return nil, "", "", "", err
+			return nil, "", "", "", "", err
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode >= 400 {
-			return nil, "", "", "", fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
+			return nil, "", "", "", "", fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
 		}
 		body, err = io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		if err != nil {
-			return nil, "", "", "", err
+			return nil, "", "", "", "", err
 		}
 		traffic, trafficText = humanTraffic(resp.Header.Get("Subscription-Userinfo"))
+		nodes, format, err := sub.Parse(body)
+		if err != nil {
+			return nil, "", "", "", "", err
+		}
+		return nodes, format, traffic, trafficText, route, nil
 	}
 	nodes, format, err := sub.Parse(body)
 	if err != nil {
-		return nil, "", "", "", err
+		return nil, "", "", "", "", err
 	}
-	return nodes, format, traffic, trafficText, nil
+	return nodes, format, traffic, trafficText, "", nil
 }
 
 func humanTraffic(h string) (string, string) {

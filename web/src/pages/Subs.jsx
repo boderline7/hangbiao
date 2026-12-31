@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { api } from '../api.js'
 
+const routeLabel = (route) => (route === 'proxy' ? '加速代理' : route === 'direct' ? '直连' : '')
+
 export default function Subs({ state, replace, toast }) {
   const [url, setUrl] = useState('')
   const [name, setName] = useState('')
@@ -34,7 +36,8 @@ export default function Subs({ state, replace, toast }) {
     try {
       const next = await api.refreshSub(id)
       replace(next)
-      toast('已刷新')
+      const sb = next.subs.find((x) => x.id === id)
+      toast(sb && sb.lastRoute ? `已刷新（经${routeLabel(sb.lastRoute)}成功）` : '已刷新')
     } catch (e) {
       toast(e.message, 'error')
     } finally {
@@ -120,6 +123,7 @@ export default function Subs({ state, replace, toast }) {
           <div className="spacer" />
           <span className="hint">
             共 {state.subs.length} 个{refreshable < state.subs.length ? `（${state.subs.length - refreshable} 个为粘贴导入，不参与刷新）` : ''} · 每 {state.settings.updateInterval || 24} 小时自动刷新
+            {state.settings.pullProxy ? ' · 已启用拉取加速代理（优先代理，失败回退直连）' : ''}
           </span>
           <button
             className="btn btn-sm"
@@ -164,6 +168,13 @@ export default function Subs({ state, replace, toast }) {
             <div className="note" style={{ marginTop: 4 }}>
               上次更新 {sub.updatedAt || '—'}
               {sub.url ? ' · ' + sub.url : ''}
+              {sub.lastRoute && (
+                <span style={{ marginLeft: 8 }}>
+                  <span className={'badge' + (sub.lastRoute === 'proxy' ? ' accent' : '')}>
+                    上次成功经{routeLabel(sub.lastRoute)}
+                  </span>
+                </span>
+              )}
             </div>
             {sub.error && <div className="note" style={{ color: 'var(--danger)' }}>{sub.error}</div>}
             {open.has(sub.id) && (

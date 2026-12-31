@@ -1,3 +1,7 @@
+import { useEffect, useState } from 'react'
+
+import { api } from '../api.js'
+
 const TARGET_LABELS = {
   auto: '自动（按 UA，按 Clash 处理）',
   clash: 'Clash / mihomo',
@@ -44,12 +48,96 @@ function Toggle({ enabled, checked, onChange, children }) {
   )
 }
 
-export default function SettingsPage({ state, mutate, target }) {
+function proxyHost(raw) {
+  try {
+    return new URL(raw).host
+  } catch {
+    return ''
+  }
+}
+
+// 先在页面上拦掉明显格式错误，避免乐观保存把无效地址留在界面上；最终仍由服务端校验。
+function checkProxyDraft(raw) {
+  if (!raw) return ''
+  try {
+    const u = new URL(raw)
+    if (!['http:', 'https:', 'socks5:', 'socks5h:'].includes(u.protocol)) return '目前只支持 http、https、socks5、socks5h 开头的代理地址'
+    if (!u.hostname) return '地址里缺少主机名或 IP'
+    if ((u.pathname && u.pathname !== '/') || u.search || u.hash) return '只填到端口即可，不要带路径、参数或 # 后面的内容'
+    return ''
+  } catch {
+    return '地址格式不对，请按 http://192.168.1.2:7890 或 socks5://用户:密码@地址:端口 填写'
+  }
+}
+
+export default function SettingsPage({ state, mutate, target, toast }) {
   const s = state.settings
   const set = (key, value) =>
     mutate((next) => {
       next.settings[key] = value
     })
+
+  const [cache, setCache] = useState(null)
+  const [proxyDraft, setProxyDraft] = useState(s.pullProxy || '')
+  const [proxyResult, setProxyResult] = useState(null)
+  const [testingProxy, setTestingProxy] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    const tick = () =>
+      api
+        .ruleCache()
+        .then((res) => {
+          if (alive) setCache(res)
+        })
+        .catch(() => {})
+    tick()
+    const id = window.setInterval(tick, 3000)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [])
+
+  const savedProxy = s.pullProxy || ''
+  const proxyDirty = proxyDraft.trim() !== savedProxy
+  const saveProxy = () => {
+    const raw = proxyDraft.trim()
+    const problem = checkProxyDraft(raw)
+    if (problem) {
+      toast(problem, 'error')
+      return
+    }
+    setProxyDraft(raw)
+    setProxyResult(null)
+    if (raw === savedProxy) return
+    mutate((next) => {
+      next.settings.pullProxy = raw
+    })
+    toast(raw ? '拉取加速代理已保存，后续拉取会优先使用它' : '已停用拉取加速代理，恢复直连')
+  }
+
+  const testProxy = async () => {
+    const raw = proxyDraft.trim()
+    const problem = checkProxyDraft(raw)
+    if (problem) {
+      setProxyResult({ ok: false, error: problem })
+      return
+    }
+    if (!raw) {
+      setProxyResult({ ok: false, error: '请先填写加速代理地址' })
+      return
+    }
+    setTestingProxy(true)
+    setProxyResult(null)
+    try {
+      setProxyResult(await api.testProxy(raw))
+    } catch (e) {
+      setProxyResult({ ok: false, error: e.message })
+    } finally {
+      setTestingProxy(false)
+    }
+  }
 
   const targetLabel = TARGET_LABELS[target] || TARGET_LABELS.auto
   const support = SUPPORT[target] || SUPPORT.clash
@@ -183,6 +271,86 @@ export default function SettingsPage({ state, mutate, target }) {
           默认排除机场信息类节点：<code className="mono">客服|流量|到期|机场|剩余</code>（这一栏留空时会自动填回）。
           筛选后节点数见顶栏「节点」计数。正则语法与 Go 的 regexp 一致，不区分大小写可写{' '}
           <code className="mono">(?i)</code>。
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <h2>规则直接写进订阅</h2>
+          <span className="hint">本功能只影响 Clash / mihomo 和小火箭；PassWall 本来就只发节点</span>
+        </div>
+        <div className="row" style={{ gap: 12 }}>
+          <Toggle enabled checked={!!s.inlineRules} onChange={(e) => set('inlineRules', e.target.checked)}>
+            把规则内容直接写进订阅（不再让客户端去规则链接下载）
+          </Toggle>
+        </div>
+        {s.inlineRules ? (
+          cache && cache.allReady ? (
+            <div className="note" style={{ marginTop: 8, color: 'var(--ok)' }}>
+              已准备好 {cache.ready}/{cache.needed} 条被引用的规则。现在生成的订阅会直接包含规则正文，不再依赖 GitHub、镜像或任何规则链接；
+              客户端需要重新拉取订阅才能拿到更新后的内容。
+            </div>
+          ) : (
+            <div className="note" style={{ marginTop: 8, color: 'var(--warn)' }}>
+              已开启。{cache ? `被引用的规则已准备 ${cache.ready}/${cache.needed} 条，` : ''}其余正在后台取回，也可以在「规则集」页点「立即更新本地规则」。
+              未全部准备好之前，生成订阅会明确报错，不会偷偷改回规则链接。
+            </div>
+          )
+        ) : (
+          <div className="note" style={{ marginTop: 8 }}>
+            当前关闭，订阅仍使用原来的规则链接。打开后航标负责取回并保存规则内容，客户端不再访问规则链接；订阅文件会变大，规则随客户端下次拉取订阅而更新。
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="card-head">
+          <h2>拉取加速代理（可选）</h2>
+          <span className="hint">只帮航标自己取订阅和规则，不改变你的上网线路或订阅里的节点</span>
+        </div>
+        <div className="row">
+          <input
+            className="input"
+            type="password"
+            autoComplete="new-password"
+            style={{ flex: 1, minWidth: 260 }}
+            placeholder="例如 http://192.168.1.2:7890 或 socks5://用户:密码@地址:端口"
+            value={proxyDraft}
+            onChange={(e) => {
+              setProxyDraft(e.target.value)
+              setProxyResult(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') saveProxy()
+            }}
+          />
+          <button className="btn btn-primary" onClick={saveProxy} disabled={!proxyDirty}>
+            {proxyDirty ? '保存并应用' : '已应用'}
+          </button>
+          <button className="btn" onClick={testProxy} disabled={testingProxy || !proxyDraft.trim()}>
+            {testingProxy ? '测试中…' : '测试加速代理'}
+          </button>
+          {!!savedProxy && (
+            <button className="btn btn-danger" onClick={() => { setProxyDraft(''); setProxyResult(null); mutate((next) => { next.settings.pullProxy = '' }); toast('已停用拉取加速代理，恢复直连') }}>
+              停用
+            </button>
+          )}
+        </div>
+        <div className="row" style={{ marginTop: 8, gap: 8 }}>
+          {savedProxy ? <span className="badge ok">已启用 · {proxyHost(savedProxy) || '已填写'}</span> : <span className="badge">未启用 · 直连</span>}
+          {proxyResult && proxyResult.ok && (
+            <span className="badge ok">测试通过 · 约 {proxyResult.latencyMs ?? 0} ms</span>
+          )}
+          {proxyResult && !proxyResult.ok && (
+            <span className="badge danger" style={{ whiteSpace: 'normal' }}>{proxyResult.error || '测试失败'}</span>
+          )}
+          {proxyDirty && proxyDraft.trim() !== '' && <span className="badge accent">输入有改动，点「保存并应用」后生效</span>}
+        </div>
+        <div className="note" style={{ marginTop: 8 }}>
+          填写后，航标刷新订阅、获取规则内容、同步 ACL4SSR 时会优先走这个代理；代理这次不通会自动按原来的方式直连重试。
+          支持 HTTP、HTTPS 和 SOCKS5，带账号密码时直接写在地址里（密码不会回显到下面的状态，也不会写进日志）。
+          地址必须是航标容器能访问到的；写 127.0.0.1 通常指容器自己，不是你的电脑或路由器。测试按钮只验证代理通道是否通，不会保存输入。
+          备份数据时这个地址会随设置文件一起保存。
         </div>
       </div>
 

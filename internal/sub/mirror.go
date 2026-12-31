@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"towerdocker/internal/outbound"
 )
 
 // ACLMirrors 是 GitHub raw 的加速前缀，空串表示直连。探测时按可用性自动选择。
@@ -32,8 +34,6 @@ var (
 	mirrorAt   time.Time
 	mirrorBusy bool
 )
-
-var httpClient = &http.Client{Timeout: fetchTimeout}
 
 // IsGitHubRaw 判断是否为 GitHub raw 链接（这类链接在部分网络里不可达）。
 func IsGitHubRaw(u string) bool {
@@ -147,7 +147,7 @@ func get(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	resp, err := httpClient.Do(req)
+	resp, _, err := outbound.Do(ctx, fetchTimeout, req)
 	if err != nil {
 		return nil, err
 	}

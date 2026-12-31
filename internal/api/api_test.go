@@ -114,7 +114,7 @@ func TestRefreshPastedSubscriptionRejected(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("写入订阅：%v", err)
 	}
-	srv := New(st, nil)
+	srv := New(st, nil, nil)
 	req := httptest.NewRequest(http.MethodPost, "/api/subs/pasted/refresh", nil)
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, req)

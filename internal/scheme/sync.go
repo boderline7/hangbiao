@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"towerdocker/internal/model"
+	"towerdocker/internal/outbound"
 	"towerdocker/internal/sub"
 )
 
@@ -384,7 +385,11 @@ func githubGet(ctx context.Context, client *http.Client, url string) ([]byte, er
 	} else if token := os.Getenv("GH_TOKEN"); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := client.Do(req)
+	timeout := syncHTTPTimeout
+	if client != nil && client.Timeout > 0 {
+		timeout = client.Timeout
+	}
+	resp, _, err := outbound.Do(ctx, timeout, req)
 	if err != nil {
 		return nil, err
 	}

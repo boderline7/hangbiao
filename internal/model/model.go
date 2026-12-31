@@ -121,6 +121,9 @@ type Subscription struct {
 	Traffic     string  `json:"traffic,omitempty"`
 	TrafficText string  `json:"trafficText,omitempty"`
 	Format      string  `json:"format,omitempty"`
+	// LastRoute 记录最近一次成功拉取走的是加速代理还是直连（proxy / direct），
+	// 由粘贴内容导入的订阅没有网络拉取，保持为空。
+	LastRoute string `json:"lastRoute,omitempty"`
 }
 
 type Settings struct {
@@ -145,6 +148,13 @@ type Settings struct {
 	// PresetID 记录当前方案来源，例如 acl4ssr-full 或 acl4ssr-full@upstream
 	// （后者表示分组/规则来自运行时同步的 ACL4SSR ini）。
 	PresetID string `json:"presetId,omitempty"`
+	// InlineRules 打开后把规则集内容直接展开进订阅的 rules，不再让客户端
+	// 去外网下载；关闭时保持原来的 RULE-SET + rule-providers 引用方式。
+	InlineRules bool `json:"inlineRules,omitempty"`
+	// PullProxy 是航标服务端自己出网拉取订阅/规则时使用的加速代理，例如
+	// http://192.168.1.2:7890 或 socks5://user:pass@host:1080。留空即直连。
+	// 它只影响服务端拉取，不会写进生成给客户端的配置。
+	PullProxy string `json:"pullProxy,omitempty"`
 }
 
 type State struct {

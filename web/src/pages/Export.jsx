@@ -10,6 +10,13 @@ const FORMATS = [
 
 const SHARE_FORMATS = new Set(['passwall'])
 
+function formatBytes(n) {
+  if (!n) return '0 B'
+  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(2) + ' MB'
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB'
+  return n + ' B'
+}
+
 async function copyText(text) {
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -40,6 +47,7 @@ export default function ExportPage({ state, target, setTarget }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [retry, setRetry] = useState(0)
   const [base, setBase] = useState(() => localStorage.getItem('td-base') || window.location.origin)
   const [copied, setCopied] = useState('')
   const urlRef = useRef(null)
@@ -48,6 +56,7 @@ export default function ExportPage({ state, target, setTarget }) {
     let alive = true
     setLoading(true)
     setError('')
+    setData(null)
     api
       .exportConfig(format)
       .then((res) => {
@@ -62,7 +71,7 @@ export default function ExportPage({ state, target, setTarget }) {
     return () => {
       alive = false
     }
-  }, [format, state.groups, state.rules, state.ruleSets, state.settings])
+  }, [format, state.groups, state.rules, state.ruleSets, state.settings, retry])
 
   // 订阅地址跟着当前客户端格式走；默认 auto，由服务器按 UA 判断。
   const subURL = `${base.replace(/\/$/, '')}/sub?target=${format}`
@@ -146,15 +155,39 @@ export default function ExportPage({ state, target, setTarget }) {
           </a>
         </div>
 
+        <div className="row" style={{ marginBottom: 12 }}>
+          {format === 'passwall' ? (
+            <span className="badge">PassWall 只发节点，不使用规则内置或拉取加速代理</span>
+          ) : !state.settings.inlineRules ? (
+            <span className="badge">规则方式：引用规则链接（客户端需自行能访问这些链接）</span>
+          ) : data && data.inlineRules ? (
+            <>
+              <span className="badge ok">规则方式：已直接内置到订阅</span>
+              <span className="badge">当前约 {formatBytes(data.bytes)}</span>
+              <span className="note">客户端只拉这一份订阅即可，不再访问规则链接；规则内容更新后需要重新拉取订阅</span>
+            </>
+          ) : (
+            <span className="badge accent">规则方式：直接内置（正在准备或生成中…）</span>
+          )}
+          {!!state.settings.pullProxy && format !== 'passwall' && state.settings.inlineRules && (
+            <span className="badge">规则由航标服务端取回</span>
+          )}
+        </div>
+
         {loading && <div className="empty">生成中…</div>}
-        {error && <div className="empty" style={{ color: 'var(--danger)' }}>{error}</div>}
+        {error && (
+          <div className="row" style={{ alignItems: 'flex-start' }}>
+            <span className="note" style={{ color: 'var(--danger)', flex: 1, minWidth: 220 }}>{error}</span>
+            <button className="btn btn-sm" onClick={() => setRetry((n) => n + 1)}>重新生成</button>
+          </div>
+        )}
 
         {!loading && data && (
           <>
             {data.warnings && data.warnings.length > 0 && (
               <div className="card" style={{ background: 'var(--panel-2)', marginBottom: 12 }}>
                 <div className="card-head">
-                  <h2>有 {data.warnings.length} 条规则没能转换</h2>
+                  <h2>有 {data.warnings.length} 条提示</h2>
                 </div>
                 <ul className="warn-list">
                   {data.warnings.slice(0, 20).map((w, i) => (
