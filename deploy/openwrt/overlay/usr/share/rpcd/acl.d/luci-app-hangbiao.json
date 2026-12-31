@@ -1,0 +1,7 @@
+{
+	"luci-app-hangbiao": {
+		"description": "航标代理配置生成器",
+		"read": {},
+		"write": {}
+	}
+}

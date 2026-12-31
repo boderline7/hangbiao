@@ -1,8 +1,8 @@
 # 构建产物
 node_modules/
 web/dist/
-hangbiao
-hangbiao-*
+/hangbiao
+/hangbiao-*
 *.log
 
 # 运行数据

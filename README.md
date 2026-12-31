@@ -47,9 +47,29 @@ docker run -d --name hangbiao \
 
 客户端填 `http://<服务器IP>:8630/sub?target=auto`，需要固定格式时换成 `clash` / `shadowrocket`（或 `sr`）/ `passwall`。auto 按 UA 识别，UA 含 `Shadowrocket` 或 `PassWall` 时自动套用对应格式。
 
+## OpenWrt / LibWrt（不需要 Docker）
+
+每次推送 `main`，除了构建多架构 Docker 镜像，还会自动交叉编译六种 Linux/OpenWrt 架构（`x86_64`、`x86_32`、`arm64`、`armv7`、`armv6`、`armv5`），附在 GitHub Releases 的 `openwrt-build-<运行序号>` 里：
+
+- `hangbiao-openwrt-<架构>.tar.gz`：根目录覆盖包，含静态二进制、procd 启动脚本、持久数据目录 `/etc/hangbiao` 和新版 JavaScript LuCI 的「服务 → 航标」入口。
+- `hangbiao-linux-<架构>`：同次编译的独立二进制。
+- `SHA256SUMS`：校验值。
+
+NN6000 V2 的 [LibWrt 25.12 固件](https://github.com/msq880/nn6000-firmware)目标为 `qualcommax/ipq60xx`，选 **arm64**。典型安装：
+
+```sh
+tar -xzf hangbiao-openwrt-arm64.tar.gz -C /
+/etc/init.d/hangbiao enable
+/etc/init.d/hangbiao restart
+```
+
+之后在 LuCI 的「服务 → 航标」打开完整管理界面，或直接访问 `http://<路由器IP>:8630/`。配置与规则缓存都在 `/etc/hangbiao/`，升级固件时保留该目录即可。根目录包是跨固件的通用文件包；旧版纯 Lua LuCI 不显示新菜单，但独立页面与启动脚本仍可使用。详细说明见 [OpenWrt 发布说明](deploy/openwrt/RELEASE_NOTES.md)。
+
 ## 数据
 
 配置与订阅节点在 `/data/state.json`，ACL4SSR 方案同步缓存在 `/data/acl4ssr-sync.json`，已取回的规则集原文与索引在 `/data/ruleset/`。备份请复制整个 `/data`（至少保留前两者；把 `ruleset/` 一起备份，恢复后无需重新取回规则）。清除该目录只会让航标重新准备规则，不影响订阅与分组。
+
+OpenWrt / LibWrt 直接运行时，对应数据位于 `/etc/hangbiao/`（`state.json`、`acl4ssr-sync.json`、`ruleset/`）。
 
 ## 许可
 

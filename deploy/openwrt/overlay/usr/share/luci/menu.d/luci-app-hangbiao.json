@@ -1,0 +1,13 @@
+{
+	"admin/services/hangbiao": {
+		"title": "航标",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "hangbiao/index"
+		},
+		"depends": {
+			"acl": [ "luci-app-hangbiao" ]
+		}
+	}
+}
