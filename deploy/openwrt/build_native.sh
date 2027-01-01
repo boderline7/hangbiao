@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 将六架构原始二进制组装成 OpenWrt 通用原生软件包：
+# 将 x86_64、x86_32、arm64 三种原始二进制组装成 OpenWrt 通用原生软件包：
 #   .apk  apk-tools v3（LibWrt 25.12 / OpenWrt 24.10+）
 #   .ipk  opkg（较旧的 OpenWrt）
 #   .run  自解压安装器（自动识别架构，适合直接 scp 到路由器执行）
@@ -27,7 +27,7 @@ trap 'rm -rf "$TMP"' EXIT
 ROOT="$TMP/root"
 mkdir -p "$ROOT/usr/bin" "$ROOT/usr/lib/hangbiao"
 
-SLUGS="x86_64 x86_32 arm64 armv7 armv6 armv5"
+SLUGS="x86_64 x86_32 arm64"
 for slug in $SLUGS; do
 	src="$IN/hangbiao-linux-$slug"
 	[ -f "$src" ] || { echo "缺少架构产物：$src" >&2; exit 1; }
@@ -59,6 +59,7 @@ License: MIT
 Description: Hangbiao proxy rule generator with LuCI entry and multi-arch launcher.
 EOF
 install -m 0755 "$HERE/postinst.sh" "$IPK_WORK/control/postinst"
+printf '/etc/config/hangbiao\n' > "$IPK_WORK/control/conffiles"
 tar --owner=0 --group=0 --numeric-owner -C "$IPK_WORK/control" -czf "$IPK_WORK/control.tar.gz" .
 tar --owner=0 --group=0 --numeric-owner -C "$ROOT" -czf "$IPK_WORK/data.tar.gz" .
 IPK_OUT="$OUT/hangbiao_${VERSION}_all.ipk"

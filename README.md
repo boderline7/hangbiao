@@ -49,9 +49,9 @@ docker run -d --name hangbiao \
 
 ## OpenWrt / LibWrt（不需要 Docker）
 
-每次推送 `main`，除了构建多架构 Docker 镜像，还会自动交叉编译六种 Linux/OpenWrt 架构（`x86_64`、`x86_32`、`arm64`、`armv7`、`armv6`、`armv5`），附在 GitHub Releases 的 `openwrt-build-<运行序号>` 里：
+每次推送 `main`，除了构建多架构 Docker 镜像，还会自动交叉编译 `x86_64`、`x86_32`、`arm64` 三种 Linux/OpenWrt 架构，附在 GitHub Releases 的 `openwrt-build-<运行序号>` 里：
 
-- **原生包**：`hangbiao_<版本>_noarch.apk`（apk-tools v3，LibWrt 25.12）、`hangbiao_<版本>_all.ipk`（旧版 opkg）、`hangbiao-<版本>.run`（自解压安装器）。三者都同时携带六种架构的静态程序并自动识别 CPU，安装后自动启用 procd 服务并刷新 LuCI 菜单。
+- **原生包**：`hangbiao_<版本>_noarch.apk`（apk-tools v3，LibWrt 25.12）、`hangbiao_<版本>_all.ipk`（旧版 opkg）、`hangbiao-<版本>.run`（自解压安装器）。三者都携带上述三种架构的静态程序并自动识别 CPU，安装后自动启用 procd 服务并刷新 LuCI 菜单。
 - `hangbiao-openwrt-<架构>.tar.gz`：只含单个架构的根目录覆盖包，体积更小。
 - `hangbiao-linux-<架构>`：同次编译的独立二进制。
 - `SHA256SUMS`：校验值。
@@ -64,7 +64,7 @@ tar -xzf hangbiao-openwrt-arm64.tar.gz -C /
 /etc/init.d/hangbiao restart
 ```
 
-之后在 LuCI 的「服务 → 航标」打开完整管理界面，或直接访问 `http://<路由器IP>:8630/`。配置与规则缓存都在 `/etc/hangbiao/`，升级固件时保留该目录即可。根目录包是跨固件的通用文件包；旧版纯 Lua LuCI 不显示新菜单，但独立页面与启动脚本仍可使用。详细说明见 [OpenWrt 发布说明](deploy/openwrt/RELEASE_NOTES.md)。
+之后在 LuCI 的「服务 → 航标」进入原生管理页：可查看运行状态，直接启动、停止、重启，开关开机自启，修改监听端口并保存应用，也可点「打开航标管理界面」跳到完整页面。端口和说明见 [OpenWrt 发布说明](deploy/openwrt/RELEASE_NOTES.md)。配置与规则缓存都在 `/etc/hangbiao/`，升级固件时保留该目录即可；旧版纯 Lua LuCI 不显示新版菜单，但独立页面与启动脚本仍可使用。
 
 ## 数据
 

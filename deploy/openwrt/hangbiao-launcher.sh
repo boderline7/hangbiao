@@ -12,15 +12,6 @@ case "$(uname -m)" in
 	aarch64|arm64)
 		BIN=hangbiao-linux-arm64
 		;;
-	armv7l|armv7|armv8l)
-		BIN=hangbiao-linux-armv7
-		;;
-	armv6l|armv6)
-		BIN=hangbiao-linux-armv6
-		;;
-	armv5tel|armv5l|armv5tejl|armv5)
-		BIN=hangbiao-linux-armv5
-		;;
 	*)
 		echo "hangbiao: unsupported CPU architecture: $(uname -m)" >&2
 		exit 1

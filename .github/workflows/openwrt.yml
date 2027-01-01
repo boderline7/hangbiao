@@ -35,6 +35,14 @@ jobs:
         run: |
           go vet ./...
           go test -count=1 ./...
+      - name: 校验 LuCI 入口脚本与权限配置
+        run: |
+          node --check deploy/openwrt/overlay/www/luci-static/resources/view/hangbiao/index.js
+          python3 -m json.tool deploy/openwrt/overlay/usr/share/luci/menu.d/luci-app-hangbiao.json >/dev/null
+          python3 -m json.tool deploy/openwrt/overlay/usr/share/rpcd/acl.d/luci-app-hangbiao.json >/dev/null
+          sh -n deploy/openwrt/hangbiao-launcher.sh
+          sh -n deploy/openwrt/postinst.sh
+          sh -n deploy/openwrt/run-header.sh
       - name: 上传前端构建产物供多架构复用
         uses: actions/upload-artifact@v4
         with:
@@ -61,18 +69,6 @@ jobs:
             goarch: arm64
             goenv: GOARM64=v8.0
             label: ARM64 / aarch64（含 NN6000 V2）
-          - slug: armv7
-            goarch: arm
-            goenv: GOARM=7
-            label: ARMv7（32 位 ARM，硬浮点）
-          - slug: armv6
-            goarch: arm
-            goenv: GOARM=6
-            label: ARMv6（32 位 ARM）
-          - slug: armv5
-            goarch: arm
-            goenv: GOARM=5
-            label: ARMv5（旧款 32 位 ARM）
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -157,8 +153,12 @@ jobs:
           test -x data/usr/bin/hangbiao
           test -x data/usr/lib/hangbiao/hangbiao-linux-arm64
           test -x data/usr/lib/hangbiao/hangbiao-linux-x86_64
+          test -x data/usr/lib/hangbiao/hangbiao-linux-x86_32
           test -x data/etc/init.d/hangbiao
+          test -f data/etc/config/hangbiao
+          grep -q "option port '8630'" data/etc/config/hangbiao
           test -f data/www/luci-static/resources/view/hangbiao/index.js
+          grep -q '/etc/config/hangbiao' control/conffiles
           grep -q '^Package: luci-app-hangbiao$' control/control
           mkdir -p /tmp/apk-root/etc/apk /tmp/apk-root/usr/bin
           echo "noarch" > /tmp/apk-root/etc/apk/arch
@@ -166,6 +166,7 @@ jobs:
           test -x /tmp/apk-root/usr/bin/hangbiao
           test -x /tmp/apk-root/usr/lib/hangbiao/hangbiao-linux-arm64
           test -x /tmp/apk-root/etc/init.d/hangbiao
+          test -f /tmp/apk-root/etc/config/hangbiao
           test -f /tmp/apk-root/www/luci-static/resources/view/hangbiao/index.js
       - name: 上传原生软件包
         uses: actions/upload-artifact@v4

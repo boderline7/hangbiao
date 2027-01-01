@@ -51,22 +51,30 @@ case "$(uname -m)" in
 	x86_64|amd64) CPU='64 位 x86' ;;
 	i386|i486|i586|i686) CPU='32 位 x86' ;;
 	aarch64|arm64) CPU='ARM64 / aarch64' ;;
-	armv7l|armv7|armv8l) CPU='ARMv7' ;;
-	armv6l|armv6) CPU='ARMv6' ;;
-	armv5tel|armv5l|armv5tejl|armv5) CPU='ARMv5' ;;
 	*)
-		echo "暂不支持当前 CPU 架构：$(uname -m)（支持 x86_64、x86_32、arm64、armv7、armv6、armv5）"
+		echo "暂不支持当前 CPU 架构：$(uname -m)（支持 x86_64、x86_32、arm64）"
 		exit 1
 		;;
 esac
 
 echo "正在安装航标 $VERSION（$CPU）…"
+# 升级时保留用户已经改过的端口等配置，不让新包里的默认配置覆盖它。
+CONFIG_BACKUP=''
+if [ -f /etc/config/hangbiao ]; then
+	CONFIG_BACKUP="$(mktemp /tmp/hangbiao-config.XXXXXX)"
+	cp -p /etc/config/hangbiao "$CONFIG_BACKUP"
+fi
 PAYLOAD_LINE="$(awk '/^__HANGBIAO_PAYLOAD__$/ { print NR + 1; exit 0 }' "$0")"
 if [ -z "$PAYLOAD_LINE" ]; then
 	echo "安装包损坏：找不到内置数据起点。请重新下载。"
 	exit 1
 fi
 tail -n +"$PAYLOAD_LINE" "$0" | tar -xz -C /
+if [ -n "$CONFIG_BACKUP" ]; then
+	cp -p "$CONFIG_BACKUP" /etc/config/hangbiao
+	rm -f "$CONFIG_BACKUP"
+fi
+rm -f /usr/lib/hangbiao/hangbiao-linux-armv7 /usr/lib/hangbiao/hangbiao-linux-armv6 /usr/lib/hangbiao/hangbiao-linux-armv5
 chmod 0755 /usr/bin/hangbiao /etc/init.d/hangbiao /usr/lib/hangbiao/hangbiao-linux-* 2>/dev/null || true
 
 /etc/init.d/hangbiao enable >/dev/null 2>&1 || true

@@ -7,19 +7,34 @@ STOP=10
 
 PROG=/usr/bin/hangbiao
 DATADIR=/etc/hangbiao
-LISTEN=:8630
+DEFAULT_PORT=8630
 
 start_service() {
 	[ -x "$PROG" ] || return 0
+	local port
+	config_load hangbiao
+	config_get port main port "$DEFAULT_PORT"
+	# 防止手工改坏配置后传空端口或非法端口，回退到默认 8630。
+	case "$port" in
+		''|*[!0-9]*) port="$DEFAULT_PORT" ;;
+	esac
+	if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+		port="$DEFAULT_PORT"
+	fi
 	mkdir -p "$DATADIR"
 
 	procd_open_instance
-	procd_set_param command "$PROG" -addr "$LISTEN" -data "$DATADIR"
+	procd_set_param command "$PROG" -addr ":$port" -data "$DATADIR"
 	# 异常退出后由 procd 拉起：阈值 3600 秒内最多 5 次，每次至少间隔 5 秒。
 	procd_set_param respawn 3600 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
 }
 
 service_triggers() {

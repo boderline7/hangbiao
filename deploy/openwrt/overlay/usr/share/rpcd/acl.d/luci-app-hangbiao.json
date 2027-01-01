@@ -1,7 +1,18 @@
 {
 	"luci-app-hangbiao": {
 		"description": "航标代理配置生成器",
-		"read": {},
-		"write": {}
+		"read": {
+			"ubus": {
+				"rc": [ "list" ],
+				"service": [ "list" ]
+			},
+			"uci": [ "hangbiao" ]
+		},
+		"write": {
+			"ubus": {
+				"rc": [ "init" ]
+			},
+			"uci": [ "hangbiao" ]
+		}
 	}
 }
