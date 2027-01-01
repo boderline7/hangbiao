@@ -172,6 +172,12 @@ export default function ExportPage({ state, target, setTarget }) {
           {!!state.settings.pullProxy && format !== 'passwall' && state.settings.inlineRules && (
             <span className="badge">规则由航标服务端取回</span>
           )}
+          {data && format !== 'passwall' && data.compat === 'mihomo' && (
+            <span className="badge ok">mihomo 兼容：不支持的规则类型已过滤</span>
+          )}
+          {data && format !== 'passwall' && data.compat === 'clash-premium' && (
+            <span className="badge warn">原始规则模式（clash-premium）</span>
+          )}
         </div>
 
         {loading && <div className="empty">生成中…</div>}

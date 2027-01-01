@@ -13,12 +13,27 @@ import (
 	"towerdocker/internal/model"
 )
 
-// Expand 把一份规则集内容展开成可以直接写进订阅 rules: 的规则行。
+// Expand 把一份规则集内容按默认 mihomo 兼容策略展开成订阅 rules: 的规则行。
+// 不支持的类型（如 URL-REGEX）会被跳过；需要原样保留时使用
+// ExpandWithOptions 并指定 CompatClashPremium。
+func Expand(rs model.RuleSet, body []byte, target, outerParams string) ([]string, error) {
+	return ExpandWithOptions(rs, body, target, outerParams, ExpandOptions{})
+}
+
+// ExpandWithOptions 把一份规则集内容展开成可以直接写进订阅 rules: 的规则行。
 // target 是原 RULE-SET 规则命中的策略，outerParams 是原规则上的附加参数。
 //
 // 支持 classical / domain / ipcidr 的 text 与 yaml；mrs 是压缩二进制格式，
-// 第一版明确拒绝而不猜测内容。解析不了的写法报错，不静默丢弃单条规则。
-func Expand(rs model.RuleSet, body []byte, target, outerParams string) ([]string, error) {
+// 第一版明确拒绝而不猜测内容。mihomo 模式下不支持的类型跳过并回调通知；
+// 其它无法解析的写法报错，不静默丢弃。
+func ExpandWithOptions(rs model.RuleSet, body []byte, target, outerParams string, opts ExpandOptions) ([]string, error) {
+	compat := strings.ToLower(strings.TrimSpace(opts.Compat))
+	if compat == "" {
+		compat = CompatMihomo
+	}
+	if compat != CompatMihomo && compat != CompatClashPremium {
+		return nil, fmt.Errorf("不支持的兼容模式 %q", opts.Compat)
+	}
 	if strings.TrimSpace(target) == "" {
 		return nil, errors.New("规则目标为空")
 	}
@@ -51,10 +66,23 @@ func Expand(rs model.RuleSet, body []byte, target, outerParams string) ([]string
 	}
 
 	out := make([]string, 0, len(payload))
+	skipped := 0
 	for i, raw := range payload {
 		line := strings.TrimSpace(strings.TrimPrefix(raw, "\ufeff"))
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue
+		}
+		// 过滤发生在展开的输出层：原始缓存正文不改，URL-REGEX 等 mihomo
+		// 不支持的类型不进入订阅，并记录具体规则集、行号和原文。
+		if behavior == "classical" && compat == CompatMihomo {
+			typ := RuleTypeOf(line)
+			if !IsMihomoRuleType(typ) {
+				skipped++
+				if opts.OnSkip != nil {
+					opts.OnSkip(SkippedRule{RuleSet: rs.Name, Line: i + 1, Type: typ, Text: line})
+				}
+				continue
+			}
 		}
 		var rule string
 		switch behavior {
@@ -73,6 +101,9 @@ func Expand(rs model.RuleSet, body []byte, target, outerParams string) ([]string
 		out = append(out, rule)
 	}
 	if len(out) == 0 {
+		if skipped > 0 {
+			return out, nil
+		}
 		return nil, errors.New("内容里只有注释或空行，没有可用规则")
 	}
 	return out, nil

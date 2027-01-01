@@ -7,14 +7,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
 	"towerdocker/internal/model"
+	"towerdocker/internal/ruleset"
 	"towerdocker/internal/scheme"
-	"towerdocker/internal/sub"
 )
 
 type Result struct {
@@ -419,6 +420,7 @@ func clashYAML(st *model.State, target clashTarget, opts Options) (Result, error
 
 	used := st.UsedRuleSets()
 	rp := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	inline := newInlineRenderer(opts)
 	// 规则内置时不再输出任何 rule-providers；客户端不需要也不应该再去拉链接。
 	if !opts.InlineRules {
 		for _, rs := range st.RuleSets {
@@ -431,7 +433,11 @@ func clashYAML(st *model.State, target clashTarget, opts Options) (Result, error
 			if rs.Format != "" {
 				appendKV(inner, "format", rs.Format)
 			}
-			appendKV(inner, "url", sub.RewriteURL(rs.URL))
+			url, err := inline.providerURL(rs)
+			if err != nil {
+				return Result{}, err
+			}
+			appendKV(inner, "url", url)
 			appendKV(inner, "path", rs.Path)
 			appendKV(inner, "interval", rs.Interval)
 			appendNode(rp, rs.Name, inner)
@@ -446,21 +452,31 @@ func clashYAML(st *model.State, target clashTarget, opts Options) (Result, error
 	for _, line := range bypassRules(st.Settings) {
 		rseq.Content = append(rseq.Content, scalar(line))
 	}
-	inline := newInlineRenderer(opts)
-	for _, r := range st.OrderedRules() {
+	for idx, r := range st.OrderedRules() {
 		if opts.InlineRules && strings.EqualFold(r.Type, "RULE-SET") {
 			lines, err := inline.expand(st, r)
 			if err != nil {
 				return Result{}, err
 			}
 			for _, line := range lines {
-				rseq.Content = append(rseq.Content, scalar(line))
+				inline.appendPolicyRule(rseq, line, "规则集「"+r.Value+"」", idx+1)
 			}
 			continue
 		}
-		rseq.Content = append(rseq.Content, scalar(r.Line()))
+		inline.appendPolicyRule(rseq, r.Line(), "规则列表", idx+1)
 	}
 	rseq.Content = append(rseq.Content, scalar("MATCH,"+st.FinalTarget()))
+	// 生成后再整体核对一次规则类型，防止今后新增其它来源绕过过滤。
+	if inline.mihomoCompat() {
+		for i, n := range rseq.Content {
+			typ := ruleset.RuleTypeOf(n.Value)
+			if !ruleset.IsMihomoRuleType(typ) {
+				msg := fmt.Sprintf("生成自检发现 mihomo 不支持的规则类型 %s：第 %d 条：%s", typ, i+1, n.Value)
+				inline.warns = append(inline.warns, msg)
+				log.Printf("[compat][assert][warn] %s", msg)
+			}
+		}
+	}
 	appendNode(root, "rules", rseq)
 
 	var buf bytes.Buffer
@@ -474,6 +490,7 @@ func clashYAML(st *model.State, target clashTarget, opts Options) (Result, error
 	}
 
 	res := Result{Body: buf.Bytes(), Kept: len(st.Nodes())}
+	res.Warnings = append(res.Warnings, inline.warns...)
 	if len(st.Nodes()) == 0 {
 		res.Warnings = append(res.Warnings, "当前没有任何节点，proxies 为空，客户端会加载失败")
 	}

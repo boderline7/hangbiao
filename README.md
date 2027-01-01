@@ -14,6 +14,7 @@ Web 版代理配置生成器：Go 单二进制 + Docker，跑在 x86 / ARM 服�
 - **地区组**：按节点名国旗/关键字识别港、日、美、新、台、韩、英、德、法，自动生成选择组与隐藏的延迟优选组
 - **规则**：13 种类型；规则集只在被引用时写入配置。默认仍让客户端按远程 URL 下载，也可打开下方的明文内置
 - **规则直接写进订阅**：设置里的「规则直接写进订阅」默认关闭，打开后由航标自己取回并保存规则内容，把 `RULE-SET` 引用按原位置、原目标展开成实际 `rules`，订阅里不再输出 `rule-providers` 链接。支持 `classical / domain / ipcidr` 的明文与 YAML；`mrs` 压缩格式第一版明确提示不支持，不悄悄改回外链。内容保存在数据目录，更新失败继续使用上次成功版本；没有可用内容时生成订阅返回明确错误，不输出半份配置
+- **mihomo 规则兼容**：生成 Clash/OpenClash 订阅时默认 `compat=mihomo`，按 mihomo 实际类型白名单过滤。ACL4SSR `ProxyMedia.list` 等规则集里的 Clash Premium 专有 `URL-REGEX` 会在输出层跳过（日志和导出提示包含规则集名、原始行号、原文），其它规则保持原顺序与目标组。内置模式直接过滤 `rules:`；非内置模式由航标提供过滤版 rule-provider 正文，原始缓存文件与 SHA-256 索引不改。需要原始规则的客户端可显式加 `compat=clash-premium`
 - **拉取加速代理**：设置里可填 HTTP / HTTPS / SOCKS5（可带账号密码）代理。航标刷新机场订阅、取回规则内容、同步 ACL4SSR、拉取检测时优先走它，代理这次不通会自动回退原来的直连路径，并在界面标出最近一次成功实际经代理还是直连。只影响服务端拉取，不改变客户端节点；密码不进入日志和状态提示
 - **方案**：内置三套，分组页「同步 ACL4SSR」可拉取全部 33 份 ini，无需重建镜像
 - **导出**：Clash、Shadowrocket（小火箭，Clash YAML 去掉 mihomo 专属键）、PassWall
@@ -45,7 +46,7 @@ docker run -d --name hangbiao \
 
 需要让路由器等客户端不再自己下载规则时，到 **设置 → 规则直接写进订阅** 打开开关，等「规则集」页显示被引用的规则已全部准备好，再让客户端重新拉取订阅。航标自己拉订阅或规则不顺畅时，可在 **设置 → 拉取加速代理** 填写代理地址并点「测试加速代理」。
 
-客户端填 `http://<服务器IP>:8630/sub?target=auto`，需要固定格式时换成 `clash` / `shadowrocket`（或 `sr`）/ `passwall`。auto 按 UA 识别，UA 含 `Shadowrocket` 或 `PassWall` 时自动套用对应格式。
+客户端填 `http://<服务器IP>:8630/sub?target=auto`，需要固定格式时换成 `clash` / `shadowrocket`（或 `sr`）/ `passwall`。auto 按 UA 识别，UA 含 `Shadowrocket` 或 `PassWall` 时自动套用对应格式。`compat` 默认 `mihomo`，显式 `&compat=clash-premium` 可获取不过滤 `URL-REGEX` 的原始规则；`/api/export` 同样支持该参数。
 
 ## OpenWrt / LibWrt（不需要 Docker）
 

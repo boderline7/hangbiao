@@ -43,6 +43,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAPI(w, r)
 	case p == "/sub" || strings.HasPrefix(p, "/sub/"):
 		s.handleSub(w, r)
+	case strings.HasPrefix(p, "/ruleset/"):
+		s.handleRuleProvider(w, r)
 	default:
 		s.handleStatic(w, r)
 	}
@@ -570,14 +572,34 @@ func (s *Server) handleSubAction(w http.ResponseWriter, r *http.Request, rest st
 	}
 }
 
-func (s *Server) exportOptions(st *model.State) exporter.Options {
-	return exporter.Options{InlineRules: st.Settings.InlineRules, Rules: s.rules}
+func (s *Server) exportOptions(st *model.State, compat, providerBase string) exporter.Options {
+	return exporter.Options{
+		InlineRules:  st.Settings.InlineRules,
+		Rules:        s.rules,
+		Compat:       compat,
+		ProviderBase: providerBase,
+	}
+}
+
+// requestBaseURL 用于把过滤版 rule-provider 指回航标自己；客户端请求订阅时
+// 使用的 Host（含端口）就是它稍后拉规则时应访问的地址。
+func requestBaseURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	format := r.URL.Query().Get("format")
 	st := s.st.Get()
-	res, err := exporter.BuildWithOptions(st, format, s.exportOptions(st))
+	compat, err := ruleset.NormalizeCompat(r.URL.Query().Get("compat"))
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	res, err := exporter.BuildWithOptions(st, format, s.exportOptions(st, compat, requestBaseURL(r)))
 	if err != nil {
 		if errors.Is(err, exporter.ErrRulesUnavailable) {
 			fail(w, 503, err.Error())
@@ -599,6 +621,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		"bytes":        len(res.Body),
 		"inlineRules":  st.Settings.InlineRules && format != "passwall" && format != "pw",
 		"pullProxySet": strings.TrimSpace(st.Settings.PullProxy) != "",
+		"compat":       compat,
 	})
 }
 
@@ -607,12 +630,17 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 	st := s.st.Get()
 	target := strings.ToLower(r.URL.Query().Get("target"))
-	log.Printf("订阅请求 target=%q ua=%q", target, r.UserAgent())
+	compat, err := ruleset.NormalizeCompat(r.URL.Query().Get("compat"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	log.Printf("订阅请求 target=%q compat=%q ua=%q", target, compat, r.UserAgent())
 	format := target
 	if format == "" || format == "auto" {
 		format = detectFormat(r.UserAgent())
 	}
-	res, err := exporter.BuildWithOptions(st, format, s.exportOptions(st))
+	res, err := exporter.BuildWithOptions(st, format, s.exportOptions(st, compat, requestBaseURL(r)))
 	if err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, exporter.ErrRulesUnavailable) {
@@ -625,6 +653,7 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 	setAttachment(w, res.Filename)
 	w.Header().Set("Profile-Update-Interval", strconv.Itoa(st.Settings.UpdateInterval))
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Hangbiao-Compat", compat)
 	if info := trafficHeader(st); info != "" {
 		w.Header().Set("Subscription-Userinfo", info)
 	}
@@ -649,6 +678,57 @@ func trafficHeader(st *model.State) string {
 		}
 	}
 	return ""
+}
+
+// handleRuleProvider 分发 mihomo 兼容的过滤版规则集内容。原始缓存带摘要校验
+// 且每日覆盖，这里只即时生成过滤后的输出，不改写磁盘上的原文。
+func (s *Server) handleRuleProvider(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.rules == nil {
+		http.NotFound(w, r)
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/ruleset/")
+	if name == "" || strings.ContainsAny(name, "/\\") {
+		http.NotFound(w, r)
+		return
+	}
+	key, ext, _ := strings.Cut(name, ".")
+	body, err := s.rules.FilteredProvider(key)
+	if err != nil {
+		if errors.Is(err, ruleset.ErrProviderNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "规则集缓存暂时不可用："+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	etag := ruleset.FilteredProviderETag(body)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if inm := r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	switch strings.ToLower(ext) {
+	case "yaml", "yml":
+		w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	case "mrs", "dat":
+		w.Header().Set("Content-Type", "application/octet-stream")
+	default:
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 // setAttachment 用 ASCII 兜底文件名 + RFC 5987 的 UTF-8 文件名，避免中文在 HTTP 头里乱码。

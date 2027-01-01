@@ -471,7 +471,9 @@ func (m *Manager) fetchAndStore(ctx context.Context, rs model.RuleSet) error {
 	if err != nil {
 		return fail(err)
 	}
-	expanded, err := Expand(rs, body, "DIRECT", "")
+	// 缓存保存并校验原始规则内容，不在这里过滤客户端兼容性；原始正文要
+	// 同时供 mihomo（生成时过滤）与 clash-premium（原样）使用。
+	expanded, err := ExpandWithOptions(rs, body, "DIRECT", "", ExpandOptions{Compat: CompatClashPremium})
 	if err != nil {
 		return fail(fmt.Errorf("拉取到的内容不能用：%w", err))
 	}
